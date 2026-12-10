@@ -1,7 +1,7 @@
 {
   "productName": "ChainPilot",
   "mainBinaryName": "chainpilot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "identifier": "com.tylf.chainpilot",
   "build": {
     "frontendDist": "../dist",
@@ -12,8 +12,9 @@
   "app": {
     "windows": [{
       "label": "main", "title": "ChainPilot · 链航", "visible": false,
-      "width": 1120, "height": 760, "minWidth": 790, "minHeight": 560,
-      "center": true, "theme": "Light", "backgroundColor": "#f5f7fb"
+      "dragDropEnabled": false,
+      "width": 1160, "height": 760, "minWidth": 920, "minHeight": 620,
+      "center": true, "backgroundColor": "#f3f5f8"
     }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",

@@ -40,7 +40,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: node scripts/pack-release.mjs --check --tag $env:TAG
       - name: Install Rust stable (Windows x64)
-        run: rustup default stable-x86_64-pc-windows-msvc
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup component add rust-docs
       - name: Install frontend dependencies
         run: npm ci
       - name: Test frontend
@@ -51,8 +54,7 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
       - name: Build release with embedded frontend
-        working-directory: src-tauri
-        run: cargo build --release --locked --features custom-protocol
+        run: node scripts/build-release.mjs
       - name: Build portable ZIP
         env:
           TAG: ${{ github.ref_name }}

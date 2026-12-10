@@ -1,0 +1,221 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import { call } from './api.ts'
+import { actionLabel, parseHeaders } from './model.ts'
+import type { Action, Config, EnvironmentStatus, WakeTaskStatus } from './model.ts'
+import { dateTime, Dialog, errorText, Field, Icon, Switch, week } from './ui.tsx'
+import type { IconName } from './ui.tsx'
+
+type Environment = Config['environment']
+type SettingsConfig = Pick<Config, 'autostart' | 'schedule' | 'environment' | 'post_action' | 'notification'>
+
+function SettingsCard({ title, icon, children }: { title: string; icon: IconName; children: ReactNode }) {
+  return <section className="panel settings-card"><h2><Icon name={icon} />{title}</h2>{children}</section>
+}
+
+function ToggleRow({ label, hint, value, change }: {
+  label: string; hint?: string; value: boolean; change: (value: boolean) => void
+}) {
+  return <div className="setting-row"><div>{label}{hint && <small>{hint}</small>}</div>
+    <Switch label={label} checked={value} set={change} /></div>
+}
+
+function wakeLabel(wake: WakeTaskStatus | null) {
+  return !wake ? '未知' : !wake.exists ? '未注册' : !wake.enabled ? '已停用' : wake.wake_to_run ? '唤醒已开启' : '未开启唤醒'
+}
+
+export function Settings({ config, save, pending, flash }: {
+  config: Config; save: (settings: SettingsConfig) => Promise<void>; pending: boolean
+  flash: (message: string, kind?: 'error' | 'ok') => void
+}) {
+  const [draft, setDraft] = useState<SettingsConfig>(() => ({
+    autostart: config.autostart, schedule: config.schedule, environment: config.environment,
+    post_action: config.post_action, notification: config.notification,
+  }))
+  const [headers, setHeaders] = useState(JSON.stringify(config.notification.webhook_headers, null, 2))
+  const [environment, setEnvironment] = useState<EnvironmentStatus | null>(null)
+  const [wake, setWake] = useState<WakeTaskStatus | null>(null)
+  const [statusError, setStatusError] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const [working, setWorking] = useState(false)
+  const [confirm, setConfirm] = useState<'register' | 'remove' | null>(null)
+  const revision = useRef(0)
+  const wakeEdit = useRef(false)
+
+  const refresh = useCallback(async (quiet = false) => {
+    if (wakeEdit.current) return
+    const ticket = ++revision.current
+    if (!quiet) setRefreshing(true)
+    const [hardware, schedule] = await Promise.allSettled([call('get_environment_status'), call('get_wake_task_status')])
+    if (ticket !== revision.current) return
+    setRefreshing(false)
+    setEnvironment(hardware.status === 'fulfilled' ? hardware.value : null)
+    setWake(schedule.status === 'fulfilled' ? schedule.value : hardware.status === 'fulfilled' ? hardware.value.wake_task : null)
+    const errors = [
+      ...(hardware.status === 'fulfilled' ? hardware.value.errors : [errorText(hardware.reason)]),
+      ...(schedule.status === 'rejected' ? [errorText(schedule.reason)] : []),
+    ]
+    setStatusError([...new Set(errors)].join(' · '))
+  }, [])
+  useEffect(() => {
+    void refresh()
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(true) }, 15_000)
+    return () => { ++revision.current; window.clearInterval(timer) }
+  }, [refresh])
+
+  function update<K extends keyof SettingsConfig>(key: K, value: SettingsConfig[K]) {
+    setDraft(previous => ({ ...previous, [key]: value }))
+  }
+  function env<K extends keyof Environment>(key: K, value: Environment[K]) {
+    setDraft(previous => ({ ...previous, environment: { ...previous.environment, [key]: value } }))
+  }
+  const schedule = (value: Partial<Config['schedule']>) => setDraft(previous => ({ ...previous, schedule: { ...previous.schedule, ...value } }))
+  const notification = (value: Partial<Config['notification']>) => setDraft(previous => ({ ...previous, notification: { ...previous.notification, ...value } }))
+  const notificationConfig = () => ({ ...draft.notification, webhook_headers: parseHeaders(headers) })
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    try { await save({ ...draft, notification: notificationConfig() }) }
+    catch (error) { flash(errorText(error), 'error') }
+  }
+
+  async function testNotification() {
+    setWorking(true)
+    try {
+      await call('test_notification', { config: notificationConfig() })
+      flash('测试通知已发送')
+    } catch (error) { flash(errorText(error), 'error') }
+    finally { setWorking(false) }
+  }
+
+  async function editWake(action: 'register' | 'remove') {
+    setConfirm(null)
+    wakeEdit.current = true
+    ++revision.current
+    setRefreshing(false)
+    setWorking(true)
+    try {
+      setWake(action === 'register' ? await call('register_wake_task', {
+        time: draft.schedule.time_hhmm, daysOfWeek: draft.schedule.weekdays,
+      }) : await call('remove_wake_task'))
+      flash(action === 'register' ? '唤醒计划任务已注册' : '唤醒计划任务已移除')
+    } catch (error) { flash(errorText(error), 'error') }
+    finally {
+      wakeEdit.current = false
+      setWorking(false)
+      void refresh(true)
+    }
+  }
+
+  const current = draft.environment
+  const resolution = environment?.resolution
+  const hdr = environment?.hdr_enabled ? '已开启' : environment?.hdr_supported === false ? '不支持'
+    : environment?.hdr_enabled === false ? '已关闭' : '未知'
+  const hardware: { icon: IconName; label: string; value: string }[] = [
+    { icon: 'monitor', label: '主屏分辨率', value: resolution ? `${resolution.width} × ${resolution.height}` : '未知' },
+    { icon: 'mute', label: '系统静音', value: environment?.muted == null ? '未知' : environment.muted ? '已静音' : '未静音' },
+    { icon: 'sun', label: 'HDR', value: hdr },
+    { icon: 'clock', label: '计划任务唤醒', value: wakeLabel(wake) },
+  ]
+
+  return <>
+    <section className="panel environment-status" aria-busy={refreshing}>
+      <header><h2>本机环境</h2><button disabled={refreshing || working} onClick={() => void refresh()}>
+        <Icon name="refresh" />{refreshing ? '刷新中' : '刷新状态'}</button></header>
+      <div className="status-grid">{hardware.map(({ icon, label, value }) => <div className="hardware-tile" key={label}>
+        <span><Icon name={icon} />{label}</span><strong>{value}</strong>
+      </div>)}</div>
+      {statusError && <p className="error-text">{statusError}</p>}
+    </section>
+    <form className="settings" onSubmit={event => void submit(event)}>
+      <div className="settings-grid">
+        <SettingsCard title="运行环境" icon="shield">
+          <ToggleRow label="运行时静音" value={current.mute_during_run}
+            change={value => env('mute_during_run', value)} />
+          <ToggleRow label="失败或超时时自动截图" hint="仅截取主屏，保存在本机日志旁的 screenshots 目录，默认保留 14 天。" value={current.capture_on_failure}
+            change={value => env('capture_on_failure', value)} />
+          <Field label="截图保留天数" hint="0 或 1 表示仅保留当天。"><input type="number" required min="0" max="4294967295"
+            value={Number.isNaN(current.screenshot_retention_days) ? '' : current.screenshot_retention_days}
+            onChange={event => env('screenshot_retention_days', event.target.valueAsNumber)} /></Field>
+          <ToggleRow label="校验主屏分辨率" value={current.check_resolution}
+            change={value => env('check_resolution', value)} />
+          <div className="form-grid">
+            <Field label="期望宽度"><input type="number" required min="1" max="4294967295" value={current.expected_width || ''}
+              onChange={event => env('expected_width', event.target.valueAsNumber)} /></Field>
+            <Field label="期望高度"><input type="number" required min="1" max="4294967295" value={current.expected_height || ''}
+              onChange={event => env('expected_height', event.target.valueAsNumber)} /></Field>
+          </div>
+          <Field label="分辨率不符时"><select value={current.resolution_mismatch_policy}
+            onChange={event => env('resolution_mismatch_policy', event.target.value as Environment['resolution_mismatch_policy'])}>
+            <option value="warn">提示后继续</option><option value="abort">中止运行</option>
+          </select></Field>
+          <ToggleRow label="运行时关闭 HDR" value={current.disable_hdr_during_run}
+            change={value => env('disable_hdr_during_run', value)} />
+          <ToggleRow label="运行时关闭蓝牙" value={current.disable_bluetooth_during_run}
+            change={value => env('disable_bluetooth_during_run', value)} />
+          <p>运行结束后会尽力恢复静音、HDR 和蓝牙。应用被强制结束或设备发生变动时，可能无法恢复。</p>
+        </SettingsCard>
+        <SettingsCard title="定时调度与休眠唤醒" icon="calendar">
+          <ToggleRow label="托盘定时运行" value={draft.schedule.enabled} change={enabled => schedule({ enabled })} />
+          <Field label="本地运行时间"><input type="time" required value={draft.schedule.time_hhmm}
+            onChange={event => schedule({ time_hhmm: event.target.value })} /></Field>
+          <div className="field"><span>运行星期</span><div className="days">
+            {week.map((day, index) => {
+              const number = index + 1
+              const active = draft.schedule.weekdays.includes(number)
+              return <button type="button" key={day} aria-label={`星期${day}`} aria-pressed={active} onClick={() => schedule({
+                weekdays: active ? draft.schedule.weekdays.filter(day => day !== number) : [...draft.schedule.weekdays, number].sort(),
+              })}>{day}</button>
+            })}
+          </div><small>全部留空时每天运行。</small></div>
+          <div className="wake-block">
+            <div className="wake-head"><h3>Windows 计划任务</h3><span className="tag">{wakeLabel(wake)}</span></div>
+            <code>{'\\ChainPilot\\DailyWake'}</code>
+            {wake?.exists && <p>{wake.time ? `${wake.time} · ` : ''}
+              {wake.days_of_week.length ? wake.days_of_week.map(day => `周${week[day - 1]}`).join('、') : '每天'}
+              {wake.next_run && ` · 下次 ${dateTime.format(new Date(wake.next_run))}`}</p>}
+            {wake?.requires_update && <p>此任务使用旧设置，请重新注册以应用普通权限和新版唤醒规则。</p>}
+            <p>按上方时间和星期注册。Windows 会请求管理员确认，唤醒后以普通权限运行。</p>
+            <div className="actions">
+              <button type="button" disabled={working || pending || !draft.schedule.time_hhmm} onClick={() => setConfirm('register')}>
+                <Icon name="shield" />注册或更新唤醒任务</button>
+              <button type="button" disabled={working || pending || !wake?.exists} onClick={() => setConfirm('remove')}>移除唤醒任务</button>
+            </div>
+          </div>
+        </SettingsCard>
+      </div>
+      <div className="settings-grid">
+        <SettingsCard title="通知" icon="bell">
+          <ToggleRow label="桌面通知" value={draft.notification.desktop_enabled} change={desktop_enabled => notification({ desktop_enabled })} />
+          <Field label="Webhook URL"><input type="url" value={draft.notification.webhook_url}
+            onChange={event => notification({ webhook_url: event.target.value })} /></Field>
+          <Field label="Webhook 请求头" hint="填写 JSON 对象，值须为字符串。">
+            <textarea className="code-field" rows={3} value={headers} onChange={event => setHeaders(event.target.value)} /></Field>
+          <Field label="请求体模板" hint="留空使用默认 JSON。变量有 status、summary、duration、succeeded、failed、failed_steps。">
+            <textarea className="code-field" rows={3} placeholder={'{"text":"{{summary}}"}'}
+              value={draft.notification.webhook_body_template}
+              onChange={event => notification({ webhook_body_template: event.target.value })} /></Field>
+          <button type="button" className="align-start" disabled={pending || working} onClick={() => void testNotification()}>发送测试通知</button>
+        </SettingsCard>
+        <SettingsCard title="启动与收尾动作" icon="bolt">
+          <ToggleRow label="开机自启" hint="登录 Windows 后启动到托盘。" value={draft.autostart} change={value => update('autostart', value)} />
+          <Field label="整链成功后"><select value={draft.post_action.action}
+            onChange={event => update('post_action', { ...draft.post_action, action: event.target.value as Action })}>
+            {Object.entries(actionLabel).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select></Field>
+          <Field label="收尾倒计时（秒）"><input type="number" required min="5" max="3600" value={draft.post_action.countdown_secs || ''}
+            onChange={event => update('post_action', { ...draft.post_action, countdown_secs: event.target.valueAsNumber })} /></Field>
+        </SettingsCard>
+      </div>
+      <div className="settings-footer"><button className="primary" disabled={pending || working}>{pending ? '保存中…' : '保存设置'}</button></div>
+    </form>
+    {confirm && <Dialog title={confirm === 'register' ? '注册或更新唤醒任务' : '移除唤醒任务'} close={() => setConfirm(null)}>
+      <div className="dialog-content">
+        <p>{confirm === 'register' ? `将按当前填写的 ${draft.schedule.time_hhmm} 和所选星期注册，Windows 会请求管理员确认。`
+          : '将移除 Windows 计划任务 \u005cChainPilot\u005cDailyWake。Windows 会请求管理员确认。'}</p>
+        <div className="dialog-actions"><button onClick={() => setConfirm(null)}>取消</button>
+          <button className={confirm === 'register' ? 'primary' : 'danger'} onClick={() => void editWake(confirm)}>确认</button></div>
+      </div>
+    </Dialog>}
+  </>
+}

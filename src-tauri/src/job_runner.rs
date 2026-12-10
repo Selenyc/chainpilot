@@ -2,7 +2,7 @@ use encoding_rs::GBK;
 use std::{
     ffi::OsStr,
     fs::File,
-    io::{self, BufRead, BufReader},
+    io::{self, BufRead, BufReader, Read},
     mem::size_of,
     os::windows::{
         ffi::OsStrExt,
@@ -17,7 +17,11 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::SECURITY_ATTRIBUTES,
-    System::{JobObjects::*, Pipes::CreatePipe, Threading::*},
+    System::{
+        JobObjects::*,
+        Pipes::{CreatePipe, PeekNamedPipe},
+        Threading::*,
+    },
 };
 
 pub fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
@@ -63,7 +67,7 @@ pub fn system_program(relative: &str) -> PathBuf {
     PathBuf::from(std::ffi::OsString::from_wide(&path[..count as usize])).join(relative)
 }
 
-fn resolve(program: &str, cwd: Option<&Path>) -> io::Result<PathBuf> {
+pub(crate) fn resolve(program: &str, cwd: Option<&Path>) -> io::Result<PathBuf> {
     let mut name = PathBuf::from(program);
     if name.extension().is_none() {
         name.set_extension("exe");
@@ -177,14 +181,18 @@ impl Drop for Attributes {
     }
 }
 
-fn job() -> io::Result<OwnedHandle> {
+fn job(detached_children: bool) -> io::Result<OwnedHandle> {
     let handle = unsafe { CreateJobObjectW(null(), null()) };
     if handle.is_null() {
         return Err(io::Error::last_os_error());
     }
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limits.BasicLimitInformation.LimitFlags = if detached_children {
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    } else {
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    };
     if unsafe {
         SetInformationJobObject(
             handle.as_raw_handle(),
@@ -216,9 +224,61 @@ fn active(job: HANDLE) -> io::Result<u32> {
     Ok(info.ActiveProcesses)
 }
 
-fn read_output(handle: OwnedHandle, emit: impl Fn(&str)) -> io::Result<()> {
-    use std::io::Read;
-    let mut reader = BufReader::new(File::from(handle));
+struct StepOutput<'a> {
+    pipe: File,
+    finished: &'a AtomicBool,
+    remaining: Option<usize>,
+}
+
+impl Read for StepOutput<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if let Some(remaining) = self.remaining.as_mut() {
+                let limit = buffer.len().min(*remaining);
+                let count = self.pipe.read(&mut buffer[..limit])?;
+                *remaining -= count;
+                return Ok(count);
+            }
+
+            let finished = self.finished.load(Ordering::Acquire);
+            let mut available = 0;
+            // Each pipe has one reader. Read only bytes already queued so an inherited
+            // write handle cannot keep this reader waiting after the main process exits.
+            if unsafe {
+                PeekNamedPipe(
+                    self.pipe.as_raw_handle(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    &mut available,
+                    null_mut(),
+                )
+            } == 0
+            {
+                let error = io::Error::last_os_error();
+                return if error.kind() == io::ErrorKind::BrokenPipe {
+                    Ok(0)
+                } else {
+                    Err(error)
+                };
+            }
+            if finished {
+                self.remaining = Some(available as usize);
+            } else if available > 0 {
+                let limit = buffer.len().min(available as usize);
+                return self.pipe.read(&mut buffer[..limit]);
+            } else {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+fn read_output(reader: impl Read, emit: impl Fn(&str)) -> io::Result<()> {
+    let mut reader = BufReader::new(reader);
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
@@ -245,6 +305,7 @@ pub fn run(
     invocation: Invocation<'_>,
     cwd: Option<&Path>,
     timeout: Duration,
+    detached_children: bool,
     cancel: &AtomicBool,
     emit: impl Fn(&str, &str) + Sync,
 ) -> io::Result<Outcome> {
@@ -268,7 +329,7 @@ pub fn run(
     }
     let mut line = wide(line);
     let cwd = cwd.map(wide);
-    let job = job()?;
+    let job = job(detached_children)?;
     let (stdin, stdin_writer) = pipe(true)?;
     let (stdout, stdout_writer) = pipe(false)?;
     let (stderr, stderr_writer) = pipe(false)?;
@@ -314,9 +375,26 @@ pub fn run(
     drop(attributes);
     drop((stdin, stdin_writer, stdout_writer, stderr_writer));
 
+    let finished = AtomicBool::new(false);
+    let read = |handle: OwnedHandle, stream| {
+        let pipe = File::from(handle);
+        let emit = |line: &str| emit(stream, line);
+        if detached_children {
+            read_output(
+                StepOutput {
+                    pipe,
+                    finished: &finished,
+                    remaining: None,
+                },
+                emit,
+            )
+        } else {
+            read_output(pipe, emit)
+        }
+    };
     thread::scope(|scope| {
-        let out = scope.spawn(|| read_output(stdout, |line| emit("stdout", line)));
-        let err = scope.spawn(|| read_output(stderr, |line| emit("stderr", line)));
+        let out = scope.spawn(|| read(stdout, "stdout"));
+        let err = scope.spawn(|| read(stderr, "stderr"));
         let result = (|| {
             let start = Instant::now();
             loop {
@@ -328,7 +406,7 @@ pub fn run(
                 }
                 match unsafe { WaitForSingleObject(child.as_raw_handle(), 25) } {
                     WAIT_TIMEOUT => (),
-                    WAIT_OBJECT_0 if active(job.as_raw_handle())? == 0 => {
+                    WAIT_OBJECT_0 if detached_children || active(job.as_raw_handle())? == 0 => {
                         let mut code = 0;
                         if unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut code) } == 0 {
                             break Err(io::Error::last_os_error());
@@ -340,7 +418,17 @@ pub fn run(
                 }
             }
         })();
+        let result = result.and_then(|outcome| {
+            if detached_children
+                && matches!(outcome, Outcome::Timeout | Outcome::Aborted)
+                && unsafe { TerminateJobObject(job.as_raw_handle(), 1) } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(outcome)
+        });
         drop(job);
+        finished.store(true, Ordering::Release);
         let out = out
             .join()
             .map_err(|_| io::Error::other("stdout reader panicked"))?;
@@ -377,7 +465,7 @@ pub(crate) mod tests {
         let result = run(Invocation::Direct(&powershell(), &[
             "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
             "$s=[string][char]0x4E2D+[char]0x6587; [Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::WriteLine($s); [Console]::OutputEncoding=[Text.Encoding]::GetEncoding(936); [Console]::Error.WriteLine($s)".into(),
-        ]), None, Duration::from_secs(15), &AtomicBool::new(false),
+        ]), None, Duration::from_secs(15), false, &AtomicBool::new(false),
         |level, line| lines.lock().unwrap().push((level.to_string(), line.to_string()))).unwrap();
         assert_eq!(result, Outcome::Exit(0));
         let lines = lines.into_inner().unwrap();
@@ -391,13 +479,13 @@ pub(crate) mod tests {
         );
     }
 
-    fn tree_test(abort: bool) {
+    fn tree_test(abort: bool, detached_children: bool) {
         let handles = Mutex::new(Vec::new());
         let cancel = AtomicBool::new(false);
         let result = run(Invocation::Direct(&powershell(), &[
             "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
             "$p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -NoNewWindow -PassThru; Write-Output ('tree:'+$PID+':'+$p.Id); Start-Sleep -Seconds 120".into(),
-        ]), None, Duration::from_secs(8), &cancel, |_, line| {
+        ]), None, Duration::from_secs(8), detached_children, &cancel, |_, line| {
             if let Some(pids) = line.strip_prefix("tree:") {
                 for pid in pids.split(':') {
                     let handle = unsafe { OpenProcess(0x00100000, 0, pid.parse().unwrap()) };
@@ -427,11 +515,41 @@ pub(crate) mod tests {
 
     #[test]
     fn timeout_kills_parent_and_grandchild() {
-        tree_test(false);
+        tree_test(false, false);
     }
 
     #[test]
     fn abort_kills_parent_and_grandchild() {
-        tree_test(true);
+        tree_test(true, false);
+    }
+
+    #[test]
+    fn detached_mode_still_cleans_up_on_timeout_and_abort() {
+        tree_test(false, true);
+        tree_test(true, true);
+    }
+
+    #[test]
+    fn detached_mode_returns_while_descendant_holds_output_open() {
+        let child = Mutex::new(None);
+        let result = run(Invocation::Direct(&powershell(), &[
+            "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
+            "$p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 15' -NoNewWindow -PassThru; [Console]::Write([string]$p.Id); exit 7".into(),
+        ]), None, Duration::from_secs(8), true, &AtomicBool::new(false), |_, line| {
+            if let Ok(pid) = line.parse() {
+                let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+                if !handle.is_null() {
+                    *child.lock().unwrap() = Some(unsafe { OwnedHandle::from_raw_handle(handle) });
+                }
+            }
+        });
+        let child = child
+            .into_inner()
+            .unwrap()
+            .expect("missing descendant handle");
+        let state = unsafe { WaitForSingleObject(child.as_raw_handle(), 0) };
+        unsafe { TerminateProcess(child.as_raw_handle(), 1) };
+        assert_eq!(state, WAIT_TIMEOUT);
+        assert_eq!(result.unwrap(), Outcome::Exit(7));
     }
 }

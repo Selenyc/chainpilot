@@ -1,18 +1,40 @@
 {
   "steps": [
     {
-      "id": "hello",
-      "name": "示例 · 输出一行文本",
+      "id": "daily",
+      "name": "示例 · 运行日常脚本",
       "enabled": true,
-      "command": "powershell.exe",
-      "args": ["-NoProfile", "-NonInteractive", "-Command", "Write-Output 'Hello from ChainPilot'"],
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "echo ChainPilot daily demo"],
       "working_dir": null,
       "timeout_minutes": 2,
       "retry_count": 1,
       "retry_delay_secs": 5,
       "pre_command": null,
       "post_command": null,
-      "cleanup_processes": []
+      "cleanup_processes": [],
+      "group": "日常任务",
+      "accent_color": "#0f6cbd",
+      "icon": "terminal",
+      "capture_on_failure": true
+    },
+    {
+      "id": "maintenance",
+      "name": "示例 · 收尾维护",
+      "enabled": true,
+      "command": "cmd.exe",
+      "args": ["/d", "/c", "echo ChainPilot maintenance demo"],
+      "working_dir": null,
+      "timeout_minutes": 2,
+      "retry_count": 0,
+      "retry_delay_secs": 0,
+      "pre_command": null,
+      "post_command": null,
+      "cleanup_processes": [],
+      "group": "收尾维护",
+      "accent_color": "#15756b",
+      "icon": "wrench",
+      "capture_on_failure": true
     }
   ],
   "schedule": { "enabled": false, "time_hhmm": "05:00", "weekdays": [] },
@@ -23,5 +45,17 @@
     "webhook_headers": {},
     "webhook_body_template": ""
   },
-  "autostart": false
+  "autostart": false,
+  "environment": {
+    "mute_during_run": false,
+    "capture_on_failure": false,
+    "screenshot_retention_days": 14,
+    "check_resolution": false,
+    "expected_width": 1920,
+    "expected_height": 1080,
+    "resolution_mismatch_policy": "warn",
+    "disable_hdr_during_run": false,
+    "disable_bluetooth_during_run": false
+  },
+  "ui": { "theme": "system" }
 }

@@ -1,5 +1,8 @@
 use crate::{
+    artifacts,
     config::{load_json, write_json, Config, Paths, PostAction, Result, StepConfig},
+    env_guard::EnvironmentSession,
+    history::{self, MatrixHistory, SNAPSHOT_RUNS},
     job_runner::{self, Invocation, Outcome},
     scheduler,
     system_ops::{self, Notification},
@@ -7,8 +10,8 @@ use crate::{
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
-    fs::{File, OpenOptions},
+    collections::{HashSet, VecDeque},
+    fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
     sync::{
@@ -39,6 +42,23 @@ pub enum Status {
     Aborted,
 }
 
+impl Status {
+    pub(crate) fn failure_summary(self, phase: &str, code: Option<u32>) -> Option<String> {
+        let phase = match phase {
+            "pre" => "前置",
+            "post" => "后置",
+            _ => "主",
+        };
+        match (self, code) {
+            (Self::Failed, Some(code)) => Some(format!("{phase}命令失败，退出码 {code}")),
+            (Self::Failed, None) => Some(format!("{phase}命令执行失败")),
+            (Self::TimedOut, _) => Some(format!("{phase}命令超时")),
+            (Self::Aborted, _) => Some("运行已中止".into()),
+            (Self::Succeeded, _) => None,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StepRecord {
     pub id: String,
@@ -48,6 +68,12 @@ pub struct StepRecord {
     pub exit_code: Option<u32>,
     pub attempts: u32,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub screenshot_path: Option<String>,
+    #[serde(default)]
+    pub step_log_path: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,6 +87,8 @@ pub struct RunRecord {
     pub failed: usize,
     pub log_file: String,
     pub steps: Vec<StepRecord>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -87,7 +115,49 @@ pub struct Snapshot {
     pub countdown: Option<Countdown>,
     pub next_run: Option<DateTime<Local>>,
     pub history: Vec<RunRecord>,
+    pub latest_step_runs: Vec<LatestStepRun>,
     pub logs: Vec<LogLine>,
+    pub run_progress: Option<RunProgress>,
+}
+
+#[derive(Serialize)]
+pub struct LatestStepRun {
+    id: String,
+    started_at: DateTime<Utc>,
+    steps: Vec<StepRecord>,
+}
+
+fn latest_step_runs(steps: &[StepConfig], history: &[RunRecord]) -> Vec<LatestStepRun> {
+    let mut remaining: HashSet<_> = steps.iter().map(|step| step.id.as_str()).collect();
+    let mut latest = Vec::new();
+    for run in history {
+        if remaining.is_empty() {
+            break;
+        }
+        let steps: Vec<_> = run
+            .steps
+            .iter()
+            .filter(|step| remaining.remove(step.id.as_str()))
+            .cloned()
+            .collect();
+        if !steps.is_empty() {
+            latest.push(LatestStepRun {
+                id: run.id.clone(),
+                started_at: run.started_at,
+                steps,
+            });
+        }
+    }
+    latest
+}
+
+#[derive(Clone, Serialize)]
+pub struct RunProgress {
+    started_at: DateTime<Utc>,
+    step_id: Option<String>,
+    step_group: Option<String>,
+    completed: usize,
+    total: usize,
 }
 
 pub enum Event {
@@ -99,6 +169,7 @@ pub enum Event {
 struct Active {
     cancel: Arc<AtomicBool>,
     current_step: Option<String>,
+    progress: RunProgress,
 }
 
 struct Pending {
@@ -110,6 +181,7 @@ struct State {
     config: Config,
     history: Vec<RunRecord>,
     consumed: Option<NaiveDate>,
+    pending_schedule: Option<NaiveDate>,
     active: Option<Active>,
     post: Option<Pending>,
     logs: VecDeque<LogLine>,
@@ -135,6 +207,24 @@ struct RunPlan {
     file: File,
 }
 
+struct PhaseOutcome {
+    status: Status,
+    exit_code: Option<u32>,
+    error: Option<String>,
+    screenshot_path: Option<String>,
+}
+
+impl PhaseOutcome {
+    fn new(status: Status, exit_code: Option<u32>, phase: &str) -> Self {
+        Self {
+            status,
+            exit_code,
+            error: status.failure_summary(phase, exit_code),
+            screenshot_path: None,
+        }
+    }
+}
+
 impl Engine {
     pub fn new(paths: Paths, emit: impl Fn(Event) + Send + Sync + 'static) -> Result<Arc<Self>> {
         let config = paths.load_config()?;
@@ -144,14 +234,21 @@ impl Engine {
         }
         let mut history: Vec<RunRecord> =
             load_json(&paths.config_dir.join("history.json"), |_| Ok(()))?;
-        history.truncate(200);
+        let today = Local::now().date_naive();
+        history::keep_history(&mut history, today);
+        let cleanup = artifacts::prune_screenshots(
+            &paths.screenshot_dir,
+            today,
+            config.environment.screenshot_retention_days,
+        );
         let consumed = load_json(&paths.config_dir.join("schedule-state.json"), |_| Ok(()))?;
-        Ok(Arc::new(Self {
+        let engine = Arc::new(Self {
             paths,
             state: Mutex::new(State {
                 config,
                 history,
                 consumed,
+                pending_schedule: None,
                 active: None,
                 post: None,
                 logs: VecDeque::new(),
@@ -160,7 +257,15 @@ impl Engine {
             }),
             emit: Box::new(emit),
             post_action: system_ops::execute_post_action,
-        }))
+        });
+        if let Err(error) = cleanup {
+            engine.log(None, "warning", None, &format!("清理过期截图失败：{error}"));
+        }
+        Ok(engine)
+    }
+
+    pub fn ui_theme(&self) -> String {
+        self.state.lock().unwrap().config.ui.theme.clone()
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -175,9 +280,22 @@ impl Engine {
             current_step: state.active.as_ref().and_then(|a| a.current_step.clone()),
             countdown: state.post.as_ref().map(|p| p.details.clone()),
             next_run: scheduler::next(&state.config.schedule, Local::now(), state.consumed),
-            history: state.history.clone(),
+            history: state.history.iter().take(SNAPSHOT_RUNS).cloned().collect(),
+            latest_step_runs: latest_step_runs(&state.config.steps, &state.history),
             logs: state.logs.iter().cloned().collect(),
+            run_progress: state.active.as_ref().map(|active| active.progress.clone()),
         }
+    }
+
+    pub fn matrix_history(&self, days: Option<u32>) -> MatrixHistory {
+        let state = self.state.lock().unwrap();
+        history::matrix(
+            &state.config.steps,
+            &state.history,
+            &self.paths.log_dir,
+            Local::now().date_naive(),
+            days,
+        )
     }
 
     pub fn save(&self, config: Config) -> Result<()> {
@@ -204,6 +322,17 @@ impl Engine {
     }
 
     fn log(&self, file: Option<&Mutex<File>>, level: &str, step: Option<&str>, message: &str) {
+        self.log_to(file, None, level, step, message);
+    }
+
+    fn log_to(
+        &self,
+        file: Option<&Mutex<File>>,
+        step_file: Option<&Mutex<File>>,
+        level: &str,
+        step: Option<&str>,
+        message: &str,
+    ) {
         let mut state = self.state.lock().unwrap();
         state.seq += 1;
         let line = LogLine {
@@ -213,7 +342,7 @@ impl Engine {
             step: step.map(str::to_owned),
             message: message.into(),
         };
-        let disk_error = file.and_then(|file| {
+        let write = |file: &Mutex<File>| {
             writeln!(
                 file.lock().unwrap(),
                 "{} [{}] {}{}",
@@ -223,7 +352,9 @@ impl Engine {
                 message
             )
             .err()
-        });
+        };
+        let disk_error = file.and_then(write);
+        let step_error = step_file.and_then(write);
         while state.logs.len() >= LOG_LIMIT {
             state.logs.pop_front();
         }
@@ -232,6 +363,9 @@ impl Engine {
         drop(state);
         if let Some(error) = disk_error {
             self.log(None, "error", None, &format!("写入运行日志失败：{error}"));
+        }
+        if let Some(error) = step_error {
+            self.log(None, "error", step, &format!("写入步骤日志失败：{error}"));
         }
     }
 
@@ -258,8 +392,10 @@ impl Engine {
     pub fn start(self: &Arc<Self>, trigger: Trigger, id: Option<String>) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         let plan = self.prepare(&mut state, trigger, id.as_deref())?;
+        let result = self.spawn(&mut state, plan);
         drop(state);
-        self.spawn(plan)
+        (self.emit)(Event::Changed);
+        result
     }
 
     fn prepare(&self, state: &mut State, trigger: Trigger, id: Option<&str>) -> Result<RunPlan> {
@@ -312,6 +448,13 @@ impl Engine {
         state.active = Some(Active {
             cancel: cancel.clone(),
             current_step: None,
+            progress: RunProgress {
+                started_at,
+                step_id: None,
+                step_group: None,
+                completed: 0,
+                total: steps.len(),
+            },
         });
         Ok(RunPlan {
             config,
@@ -325,15 +468,15 @@ impl Engine {
         })
     }
 
-    fn spawn(self: &Arc<Self>, plan: RunPlan) -> Result<()> {
-        (self.emit)(Event::Changed);
+    fn spawn(self: &Arc<Self>, state: &mut State, plan: RunPlan) -> Result<()> {
         let worker = self.clone();
+        let log_path = plan.log_path.clone();
         thread::Builder::new()
             .name("chainpilot-run".into())
             .spawn(move || worker.run(plan))
             .map_err(|err| {
-                self.state.lock().unwrap().active = None;
-                (self.emit)(Event::Changed);
+                state.active = None;
+                let _ = fs::remove_file(log_path);
                 err.to_string()
             })?;
         Ok(())
@@ -365,19 +508,51 @@ impl Engine {
     }
 
     pub fn tick(self: &Arc<Self>, now: DateTime<Local>) {
+        self.try_scheduled(now, false);
+    }
+
+    pub fn wake_scheduled(self: &Arc<Self>, now: DateTime<Local>) {
+        self.try_scheduled(now, true);
+    }
+
+    fn try_scheduled(self: &Arc<Self>, now: DateTime<Local>, wake: bool) {
         let mut state = self.state.lock().unwrap();
-        if state.quitting || !scheduler::due(&state.config.schedule, now, state.consumed) {
+        let date = Some(now.date_naive());
+        if state.pending_schedule != date {
+            state.pending_schedule = None;
+        }
+        if state.quitting || state.consumed == date {
             return;
         }
-        let date = Some(now.date_naive());
-        state.consumed = date;
-        let save = write_json(&self.paths.config_dir.join("schedule-state.json"), &date);
-        let plan = save.and_then(|_| self.prepare(&mut state, Trigger::Schedule, None));
-        drop(state);
-        (self.emit)(Event::Changed);
-        let result = plan.and_then(|plan| self.spawn(plan));
-        if let Err(error) = result {
-            self.log(None, "warning", None, &format!("跳过本次定时：{error}"));
+        if wake || scheduler::due(&state.config.schedule, now, state.consumed) {
+            state.pending_schedule = date;
+        }
+        if state.pending_schedule != date || state.active.is_some() || state.post.is_some() {
+            return;
+        }
+        state.pending_schedule = None;
+        let started = self
+            .prepare(&mut state, Trigger::Schedule, None)
+            .and_then(|plan| self.spawn(&mut state, plan));
+        match started {
+            Ok(()) => {
+                state.consumed = date;
+                let saved = write_json(&self.paths.config_dir.join("schedule-state.json"), &date);
+                drop(state);
+                (self.emit)(Event::Changed);
+                if let Err(error) = saved {
+                    self.log(
+                        None,
+                        "warning",
+                        None,
+                        &format!("任务已启动，无法保存定时记录：{error}"),
+                    );
+                }
+            }
+            Err(error) => {
+                drop(state);
+                self.log(None, "warning", None, &format!("未能启动定时任务：{error}"));
+            }
         }
     }
 
@@ -401,16 +576,58 @@ impl Engine {
             None,
             &format!("启动任务链，共 {} 步", steps.len()),
         );
-        for step in &steps {
-            if cancel.load(Ordering::Acquire) {
-                break;
+        let log = |level: &str, message: &str| self.log(Some(&file), level, None, message);
+        let environment = if trigger == Trigger::Single || cancel.load(Ordering::Acquire) {
+            Ok(None)
+        } else {
+            EnvironmentSession::enter(&config.environment, &log).map(Some)
+        };
+        let run_error = match environment {
+            Err(error) => {
+                log("error", &format!("环境检查中止本轮：{error}"));
+                Some(error)
             }
-            if let Some(active) = &mut self.state.lock().unwrap().active {
-                active.current_step = Some(step.name.clone());
+            Ok(mut session) => {
+                for (index, step) in steps.iter().enumerate() {
+                    if cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Some(active) = &mut self.state.lock().unwrap().active {
+                        active.current_step = Some(step.name.clone());
+                        active.progress.step_id = Some(step.id.clone());
+                        active.progress.step_group = Some(step.group.clone());
+                        active.progress.completed = index;
+                    }
+                    (self.emit)(Event::Changed);
+                    let capture = || {
+                        if let Err(error) = artifacts::prune_screenshots(
+                            &self.paths.screenshot_dir,
+                            Local::now().date_naive(),
+                            config.environment.screenshot_retention_days,
+                        ) {
+                            log("warning", &format!("清理过期截图失败：{error}"));
+                        }
+                        artifacts::save_screenshot(&self.paths.screenshot_dir, &id, &step.id, index)
+                    };
+                    let path = self.paths.log_dir.join(format!("{id}.step-{index}.log"));
+                    results.push(
+                        self.run_step(
+                            step,
+                            &cancel,
+                            &file,
+                            &path,
+                            (config.environment.capture_on_failure && step.capture_on_failure)
+                                .then_some(&capture),
+                        ),
+                    );
+                }
+                if let Some(session) = &mut session {
+                    self.finish_steps(results.len());
+                    session.restore();
+                }
+                None
             }
-            (self.emit)(Event::Changed);
-            results.push(self.run_step(step, &cancel, &file));
-        }
+        };
         let succeeded = results
             .iter()
             .filter(|step| step.status == Status::Succeeded)
@@ -422,6 +639,7 @@ impl Engine {
         let pending = {
             let mut state = self.state.lock().unwrap();
             let status = if cancel.load(Ordering::Acquire)
+                || run_error.is_some()
                 || results.iter().any(|step| step.status == Status::Aborted)
             {
                 Status::Aborted
@@ -440,9 +658,10 @@ impl Engine {
                 failed,
                 log_file: log_path.file_name().unwrap().to_string_lossy().into(),
                 steps: results,
+                error: run_error,
             };
             state.history.insert(0, record.clone());
-            state.history.truncate(200);
+            history::keep_history(&mut state.history, Local::now().date_naive());
             let written = write_json(&self.paths.config_dir.join("history.json"), &state.history);
             // Reserve the countdown before releasing the active slot.
             let pending = if written.is_ok()
@@ -467,6 +686,9 @@ impl Engine {
             };
             if let Some(active) = &mut state.active {
                 active.current_step = None;
+                active.progress.step_id = None;
+                active.progress.step_group = None;
+                active.progress.completed = record.steps.len();
             }
             (record, pending, written)
         };
@@ -571,8 +793,37 @@ impl Engine {
         (self.emit)(Event::Changed);
     }
 
-    fn run_step(&self, step: &StepConfig, cancel: &AtomicBool, file: &Mutex<File>) -> StepRecord {
+    fn finish_steps(&self, completed: usize) {
+        if let Some(active) = &mut self.state.lock().unwrap().active {
+            active.current_step = None;
+            active.progress.step_id = None;
+            active.progress.step_group = None;
+            active.progress.completed = completed;
+        }
+        (self.emit)(Event::Changed);
+    }
+
+    fn run_step(
+        &self,
+        step: &StepConfig,
+        cancel: &AtomicBool,
+        file: &Mutex<File>,
+        path: &Path,
+        capture: Option<&dyn Fn() -> Result<PathBuf>>,
+    ) -> StepRecord {
         let start = Instant::now();
+        let step_file = match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(file) => Some(Mutex::new(file)),
+            Err(error) => {
+                self.log(
+                    Some(file),
+                    "warning",
+                    Some(&step.name),
+                    &format!("创建步骤日志失败：{error}"),
+                );
+                None
+            }
+        };
         let cwd = step
             .working_dir
             .as_deref()
@@ -580,27 +831,58 @@ impl Engine {
             .map(Path::new)
             .or(Some(self.paths.config_dir.as_path()));
         let timeout = Duration::from_secs(u64::from(step.timeout_minutes) * 60);
-        let log = |level: &str, text: &str| self.log(Some(file), level, Some(&step.name), text);
-        let execute = |invocation, phase: &str| {
-            log("info", &format!("执行{phase}命令"));
-            let (status, code) = match job_runner::run(invocation, cwd, timeout, cancel, log) {
-                Ok(Outcome::Exit(0)) => (Status::Succeeded, Some(0)),
-                Ok(Outcome::Exit(code)) => (Status::Failed, Some(code)),
-                Ok(Outcome::Timeout) => (Status::TimedOut, None),
-                Ok(Outcome::Aborted) => (Status::Aborted, None),
+        let log = |level: &str, text: &str| {
+            self.log_to(
+                Some(file),
+                step_file.as_ref(),
+                level,
+                Some(&step.name),
+                text,
+            )
+        };
+        let execute = |invocation, phase: &str, label: &str, capture_failure: bool| {
+            log("info", &format!("执行{label}命令"));
+            let mut outcome = match job_runner::run(
+                invocation,
+                cwd,
+                timeout,
+                step.detached_children,
+                cancel,
+                log,
+            ) {
+                Ok(Outcome::Exit(0)) => PhaseOutcome::new(Status::Succeeded, Some(0), phase),
+                Ok(Outcome::Exit(code)) => PhaseOutcome::new(Status::Failed, Some(code), phase),
+                Ok(Outcome::Timeout) => PhaseOutcome::new(Status::TimedOut, None, phase),
+                Ok(Outcome::Aborted) => PhaseOutcome::new(Status::Aborted, None, phase),
                 Err(error) => {
                     log("error", &error.to_string());
-                    (Status::Failed, None)
+                    let mut outcome = PhaseOutcome::new(Status::Failed, None, phase);
+                    outcome.error = Some(format!("{label}命令执行失败：{error}"));
+                    outcome
                 }
             };
-            if status != Status::Succeeded {
+            if outcome.status != Status::Succeeded {
                 log(
                     "warning",
-                    &format!("{phase}命令结束：{status:?}，退出码 {code:?}"),
+                    &format!(
+                        "{label}命令结束：{:?}，退出码 {:?}",
+                        outcome.status, outcome.exit_code
+                    ),
                 );
+                if capture_failure && matches!(outcome.status, Status::Failed | Status::TimedOut) {
+                    if let Some(capture) = capture {
+                        match capture() {
+                            Ok(path) => {
+                                log("info", &format!("已保存失败截图：{}", path.display()));
+                                outcome.screenshot_path = Some(path.to_string_lossy().into_owned());
+                            }
+                            Err(error) => log("warning", &format!("保存失败截图失败：{error}")),
+                        }
+                    }
+                }
                 system_ops::cleanup(&step.cleanup_processes, |text| log("warning", text));
             }
-            (status, code)
+            outcome
         };
         let mut attempts = 0;
         let mut phase = "pre";
@@ -608,19 +890,25 @@ impl Engine {
             .pre_command
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .map_or((Status::Succeeded, None), |cmd| {
-                execute(Invocation::Shell(cmd), "前置")
-            });
-        if result.0 == Status::Succeeded {
+            .map_or_else(
+                || PhaseOutcome::new(Status::Succeeded, None, "pre"),
+                |cmd| execute(Invocation::Shell(cmd), "pre", "前置", true),
+            );
+        if result.status == Status::Succeeded {
             phase = "main";
             for attempt in 0..=step.retry_count {
                 if cancel.load(Ordering::Acquire) {
-                    result = (Status::Aborted, None);
+                    result = PhaseOutcome::new(Status::Aborted, None, "main");
                     break;
                 }
                 attempts = attempt + 1;
-                result = execute(Invocation::Direct(&step.command, &step.args), "主");
-                if matches!(result.0, Status::Succeeded | Status::Aborted)
+                result = execute(
+                    Invocation::Direct(&step.command, &step.args),
+                    "main",
+                    "主",
+                    attempt == step.retry_count,
+                );
+                if matches!(result.status, Status::Succeeded | Status::Aborted)
                     || attempt == step.retry_count
                 {
                     break;
@@ -632,17 +920,24 @@ impl Engine {
                 }
             }
         }
-        if !cancel.load(Ordering::Acquire) && result.0 != Status::Aborted {
+        if !cancel.load(Ordering::Acquire) && result.status != Status::Aborted {
             if let Some(cmd) = step
                 .post_command
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
             {
-                let post = execute(Invocation::Shell(cmd), "后置");
-                if result.0 == Status::Succeeded && post.0 != Status::Succeeded
-                    || post.0 == Status::Aborted
+                let post = execute(
+                    Invocation::Shell(cmd),
+                    "post",
+                    "后置",
+                    result.status == Status::Succeeded,
+                );
+                if result.status == Status::Succeeded && post.status != Status::Succeeded
+                    || post.status == Status::Aborted
                 {
+                    let screenshot = result.screenshot_path;
                     result = post;
+                    result.screenshot_path = result.screenshot_path.or(screenshot);
                     phase = "post";
                 }
             }
@@ -650,11 +945,14 @@ impl Engine {
         StepRecord {
             id: step.id.clone(),
             name: step.name.clone(),
-            status: result.0,
-            exit_code: result.1,
+            status: result.status,
+            exit_code: result.exit_code,
             phase: phase.into(),
             attempts,
             duration_ms: elapsed_ms(start),
+            screenshot_path: result.screenshot_path,
+            step_log_path: step_file.map(|_| path.to_string_lossy().into_owned()),
+            error: result.error,
         }
     }
 }
@@ -680,6 +978,7 @@ mod tests {
         let paths = Paths {
             config_dir: dir.path().into(),
             log_dir: dir.path().into(),
+            screenshot_dir: dir.path().join("screenshots"),
         };
         let mut engine = Engine::new(paths, |_| {}).unwrap();
         Arc::get_mut(&mut engine).unwrap().post_action = fake_power;
@@ -700,6 +999,12 @@ mod tests {
             pre_command: None,
             post_command: None,
             cleanup_processes: vec![],
+            detached_children: false,
+            group: "默认分组".into(),
+            accent_color: "#0f6cbd".into(),
+            icon: "terminal".into(),
+            capture_on_failure: true,
+            avatar_path: None,
         }
     }
 
@@ -713,6 +1018,55 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    #[test]
+    fn latest_step_runs_include_results_older_than_the_recent_run_list() {
+        let (_dir, engine) = engine();
+        let run = |id: usize, step: &str, status: Status| RunRecord {
+            id: id.to_string(),
+            trigger: Trigger::Single,
+            started_at: Utc::now(),
+            duration_ms: 1,
+            status,
+            succeeded: 0,
+            failed: 0,
+            log_file: format!("{id}.log"),
+            steps: vec![StepRecord {
+                id: step.into(),
+                name: step.into(),
+                status,
+                phase: "main".into(),
+                exit_code: Some(0),
+                attempts: 1,
+                duration_ms: 1,
+                screenshot_path: None,
+                step_log_path: None,
+                error: None,
+            }],
+            error: None,
+        };
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.config.steps = vec![step("frequent", ""), step("rare", "")];
+            state.history = (0..SNAPSHOT_RUNS)
+                .map(|id| run(id, "frequent", Status::Succeeded))
+                .collect();
+            state
+                .history
+                .push(run(SNAPSHOT_RUNS, "frequent", Status::Failed));
+            state
+                .history
+                .push(run(SNAPSHOT_RUNS + 1, "rare", Status::TimedOut));
+        }
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.history.len(), SNAPSHOT_RUNS);
+        assert_eq!(snapshot.latest_step_runs.len(), 2);
+        assert_eq!(
+            snapshot.latest_step_runs[0].steps[0].status,
+            Status::Succeeded
+        );
+        assert_eq!(snapshot.latest_step_runs[1].steps[0].id, "rare");
     }
 
     #[test]
@@ -749,6 +1103,12 @@ mod tests {
         assert!(dir.path().join("pre.txt").is_file());
         let log = std::fs::read_to_string(dir.path().join(&record[0].log_file)).unwrap();
         assert!(log.contains("Some(7)"), "{log}");
+        let first = record[0].steps[0].step_log_path.as_ref().unwrap();
+        let second = record[0].steps[1].step_log_path.as_ref().unwrap();
+        let first = artifacts::read_log(&engine.paths.log_dir, first.as_ref(), None).unwrap();
+        let second = artifacts::read_log(&engine.paths.log_dir, second.as_ref(), None).unwrap();
+        assert!(first.contains("Some(7)"));
+        assert!(!second.contains("Some(7)"));
     }
 
     #[test]
@@ -796,9 +1156,13 @@ mod tests {
                 .any(|line| line.message == "ready")
         });
         assert!(engine.start(Trigger::Manual, None).is_err());
+        let progress = engine.snapshot().run_progress.unwrap();
+        assert_eq!(progress.step_id.as_deref(), Some("slow"));
+        assert_eq!((progress.completed, progress.total), (0, 2));
         engine.abort();
         wait(&engine, || !engine.busy());
         let snapshot = engine.snapshot();
+        assert!(snapshot.run_progress.is_none());
         assert_eq!(snapshot.history[0].status, Status::Aborted);
         assert_eq!(snapshot.history[0].steps.len(), 1);
     }
@@ -836,6 +1200,7 @@ mod tests {
         }
         engine.tick(now);
         wait(&engine, || !engine.busy());
+        engine.wake_scheduled(now);
         engine.tick(now);
         assert!(!engine.busy());
         assert_eq!(engine.snapshot().history.len(), 1);
@@ -843,5 +1208,116 @@ mod tests {
         let consumed: Option<NaiveDate> =
             load_json(&dir.path().join("schedule-state.json"), |_| Ok(())).unwrap();
         assert_eq!(consumed, Some(now.date_naive()));
+    }
+
+    #[test]
+    fn wake_launch_runs_full_chain_once_even_with_builtin_timer_disabled() {
+        let (_dir, engine) = engine();
+        let now = Local::now();
+        let mut disabled = step("disabled", "exit /b 1");
+        disabled.enabled = false;
+        engine.state.lock().unwrap().config.steps = vec![step("enabled", "exit /b 0"), disabled];
+        engine.wake_scheduled(now);
+        wait(&engine, || !engine.busy());
+        engine.wake_scheduled(now);
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.history.len(), 1);
+        assert_eq!(snapshot.history[0].trigger, Trigger::Schedule);
+        assert_eq!(snapshot.history[0].succeeded, 1);
+    }
+
+    #[test]
+    fn wake_stays_pending_while_busy_and_can_run_again_next_day() {
+        let (dir, engine) = engine();
+        let now = Local::now();
+        let next = now + chrono::Duration::days(1);
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.config.steps = vec![step("enabled", "exit /b 0")];
+            // Reserve the engine deterministically without starting a worker.
+            let _manual = engine.prepare(&mut state, Trigger::Manual, None).unwrap();
+        }
+        engine.wake_scheduled(now);
+        assert_eq!(engine.state.lock().unwrap().consumed, None);
+        assert!(!dir.path().join("schedule-state.json").exists());
+        engine.state.lock().unwrap().active = None;
+        engine.tick(now);
+        wait(&engine, || !engine.busy());
+        engine.wake_scheduled(now);
+        assert_eq!(engine.snapshot().history.len(), 1);
+        engine.wake_scheduled(next);
+        wait(&engine, || !engine.busy());
+        assert_eq!(engine.snapshot().history.len(), 2);
+        assert_eq!(
+            engine.state.lock().unwrap().consumed,
+            Some(next.date_naive())
+        );
+    }
+
+    #[test]
+    fn failed_scheduled_preparation_does_not_consume_the_day() {
+        let (dir, engine) = engine();
+        let now = Local::now();
+        engine.wake_scheduled(now);
+        assert_eq!(engine.state.lock().unwrap().consumed, None);
+        assert!(!dir.path().join("schedule-state.json").exists());
+        engine.state.lock().unwrap().config.steps = vec![step("enabled", "exit /b 0")];
+        engine.wake_scheduled(now);
+        wait(&engine, || !engine.busy());
+        assert_eq!(engine.snapshot().history.len(), 1);
+    }
+
+    #[test]
+    fn resolution_abort_prevents_chain_and_single_step_skips_global_guard() {
+        let (_dir, engine) = engine();
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.config.steps = vec![step("one", "exit /b 0")];
+            state.config.environment.check_resolution = true;
+            state.config.environment.expected_width = u32::MAX;
+            state.config.environment.resolution_mismatch_policy = "abort".into();
+        }
+        engine.start(Trigger::Manual, None).unwrap();
+        wait(&engine, || !engine.busy());
+        let snapshot = engine.snapshot();
+        assert_eq!(snapshot.history[0].status, Status::Aborted);
+        assert!(snapshot.history[0].steps.is_empty());
+        assert!(snapshot.history[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("分辨率"));
+        engine.start(Trigger::Single, Some("one".into())).unwrap();
+        wait(&engine, || !engine.busy());
+        assert_eq!(engine.snapshot().history[0].status, Status::Succeeded);
+    }
+
+    #[test]
+    fn terminal_failure_saves_one_screenshot_after_the_last_retry() {
+        let (dir, engine) = engine();
+        let mut failure = step("failure", "exit /b 9");
+        failure.retry_count = 1;
+        failure.post_command = Some("exit /b 10".into());
+        let log = Mutex::new(File::create(dir.path().join("run.log")).unwrap());
+        let step_log = dir.path().join("step.log");
+        let screenshot = dir.path().join("shot.png");
+        let captured = std::cell::Cell::new(0);
+        let capture = || {
+            captured.set(captured.get() + 1);
+            Ok(screenshot.clone())
+        };
+        let record = engine.run_step(
+            &failure,
+            &AtomicBool::new(false),
+            &log,
+            &step_log,
+            Some(&capture),
+        );
+        assert_eq!(record.status, Status::Failed);
+        assert_eq!(record.exit_code, Some(9));
+        assert_eq!(record.attempts, 2);
+        assert_eq!(captured.get(), 1);
+        assert_eq!(record.screenshot_path.as_deref(), screenshot.to_str());
+        assert_eq!(record.step_log_path.as_deref(), step_log.to_str());
     }
 }

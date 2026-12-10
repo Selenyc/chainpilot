@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { homedir, userInfo } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateRawSync } from 'node:zlib'
@@ -7,7 +9,8 @@ import { crc32, deflateRawSync } from 'node:zlib'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const release = join(root, 'dist-release')
 const manifest = [
-  'chainpilot.exe', 'config.example.json', 'LICENSE', 'SECURITY.md',
+  'chainpilot.exe', 'config.example.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+  'RUST-STDLIB-COPYRIGHT.html', 'SECURITY.md',
   'README.md', 'README.zh-CN.md', 'CHANGELOG.md',
 ]
 
@@ -32,16 +35,40 @@ function optionValues(args) {
 
 async function checkVersion(tag) {
   const npm = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+  const npmLock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'))
   const tauri = JSON.parse(await readFile(join(root, 'src-tauri', 'tauri.conf.json'), 'utf8'))
   const cargo = await readFile(join(root, 'src-tauri', 'Cargo.toml'), 'utf8')
   const cargoPackage = cargo.split(/^\s*\[/m).find(section => section.startsWith("package]")) ?? ''
   const cargoVersion = cargoPackage.match(/^version\s*=\s*"([^"]+)"\s*$/m)?.[1]
-  for (const [file, version] of [['package.json', npm.version], ['Cargo.toml', cargoVersion], ['tauri.conf.json', tauri.version]]) {
+  const cargoLock = await readFile(join(root, 'src-tauri', 'Cargo.lock'), 'utf8')
+  const cargoLockVersion = cargoLock.match(/^name = "chainpilot"\r?\nversion = "([^"]+)"/m)?.[1]
+  for (const [file, version] of [
+    ['package.json', npm.version], ['package-lock.json', npmLock.version],
+    ['package-lock.json root package', npmLock.packages[''].version],
+    ['Cargo.toml', cargoVersion], ['Cargo.lock', cargoLockVersion], ['tauri.conf.json', tauri.version],
+  ]) {
     if (version !== tag.slice(1)) throw new Error(file + ' reports ' + version + ' but the release tag is ' + tag)
   }
   if (npm.name !== 'chainpilot' || tauri.mainBinaryName !== 'chainpilot') {
     throw new Error('The release manifests must name chainpilot as the executable')
   }
+}
+
+function assertPrivateBuild(binary) {
+  const home = homedir()
+  const username = userInfo().username.toLowerCase()
+  const paths = new Set([home, home.replaceAll('\\', '/'), root, root.replaceAll('\\', '/')])
+  // Short account names can collide with arbitrary bytes. Always check the full home path.
+  if (username.length >= 5) paths.add(username)
+  const encodings = [
+    binary.toString('latin1'),
+    binary.toString('utf16le'),
+    binary.subarray(1).toString('utf16le'),
+  ].map(text => text.toLowerCase())
+  if ([...paths].some(path => encodings.some(text => text.includes(path.toLowerCase())))) {
+    throw new Error('Release executable contains a build-machine account name or absolute path')
+  }
+  console.log('Verified: no build-machine account name or absolute path (byte and UTF-16LE scans)')
 }
 
 function assertWindowsX64(binary) {
@@ -101,10 +128,19 @@ try {
   } else {
     const target = resolve(root, 'src-tauri', process.env.CARGO_TARGET_DIR || 'target')
     const exe = join(target, 'release', 'chainpilot.exe')
+    const sysroot = execFileSync('rustc', ['--print', 'sysroot'], {
+      cwd: join(root, 'src-tauri'), encoding: 'utf8',
+    }).trim()
+    const sources = {
+      'chainpilot.exe': exe,
+      'RUST-STDLIB-COPYRIGHT.html': join(sysroot, 'share', 'doc', 'rust', 'COPYRIGHT-library.html'),
+    }
     const files = await Promise.all(manifest.map(async name => ({
-      name, data: await readFile(name === 'chainpilot.exe' ? exe : join(root, name)),
+      name, data: await readFile(sources[name] ?? join(root, name)),
     })))
+    if (files.some(file => !file.data.length)) throw new Error('The portable archive contains an empty input')
     assertWindowsX64(files[0].data)
+    assertPrivateBuild(files[0].data)
     const bytes = archive(files)
     const filename = 'chainpilot-' + tag + '-windows-x64-portable.zip'
     const hash = createHash('sha256').update(bytes).digest('hex')

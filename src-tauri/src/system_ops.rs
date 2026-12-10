@@ -1,31 +1,55 @@
 use crate::{
     config::{NotificationConfig, PostAction, Result},
-    job_runner::{system_program, wide},
+    env_guard::ComApartment,
+    job_runner::{quote_arg, system_program, wide},
 };
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
 use reqwest::{
     blocking::Client,
     header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE},
     redirect::Policy,
     Url,
 };
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
-    io,
+    fs::{File, OpenOptions},
+    io::{self, Read, Write},
     mem::size_of,
     os::windows::{
         ffi::OsStringExt,
+        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     ptr::null_mut,
+    sync::Mutex,
     time::Duration,
 };
+use windows::{
+    core::{Interface, BSTR},
+    Win32::{
+        Foundation::{SYSTEMTIME, VARIANT_BOOL},
+        System::{
+            Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
+            TaskScheduler::{
+                ITaskService, IWeeklyTrigger, TaskScheduler, TASK_INSTANCES_PARALLEL,
+                TASK_RUNLEVEL_LUA,
+            },
+            Variant::{VariantTimeToSystemTime, VARIANT},
+        },
+    },
+};
 use windows_sys::Win32::{
-    Foundation::{HANDLE, INVALID_HANDLE_VALUE},
-    Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER},
+    Foundation::{LocalFree, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Security::{
+        Authorization::ConvertSidToStringSidW, EqualSid, GetTokenInformation, TokenElevation,
+        TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+    },
+    Storage::FileSystem::FILE_SHARE_READ,
     System::{
         Diagnostics::ToolHelp::*, Power::SetSuspendState, RemoteDesktop::ProcessIdToSessionId,
         Shutdown::LockWorkStation, Threading::*,
@@ -38,6 +62,318 @@ use winreg::{
 };
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const WAKE_TASK: &str = r"\ChainPilot\DailyWake";
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+static WAKE_TASK_EDIT: Mutex<()> = Mutex::new(());
+
+#[derive(Default, Serialize)]
+pub struct WakeTaskStatus {
+    exists: bool,
+    enabled: bool,
+    wake_to_run: bool,
+    requires_update: bool,
+    time: Option<String>,
+    days_of_week: Vec<u8>,
+    next_run: Option<NaiveDateTime>,
+}
+
+fn task_service() -> windows::core::Result<ITaskService> {
+    let empty = VARIANT::default();
+    unsafe {
+        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+        service.Connect(&empty, &empty, &empty, &empty)?;
+        Ok(service)
+    }
+}
+
+pub fn get_wake_task_status() -> Result<WakeTaskStatus> {
+    let result = || -> windows::core::Result<WakeTaskStatus> {
+        let _com = ComApartment::enter()?;
+        let service = task_service()?;
+        // A missing folder or task is normal on a fresh installation.
+        let task = unsafe {
+            service
+                .GetFolder(&BSTR::from(r"\ChainPilot"))
+                .and_then(|folder| folder.GetTask(&BSTR::from("DailyWake")))
+        };
+        let task = match task {
+            Err(err) if matches!(err.code().0 as u32, 0x80070002 | 0x80070003) => {
+                return Ok(WakeTaskStatus::default())
+            }
+            result => result?,
+        };
+        unsafe {
+            let definition = task.Definition()?;
+            let mut wake = VARIANT_BOOL::default();
+            let settings = definition.Settings()?;
+            settings.WakeToRun(&mut wake)?;
+            let mut run_level = Default::default();
+            definition.Principal()?.RunLevel(&mut run_level)?;
+            let mut instances = Default::default();
+            settings.MultipleInstances(&mut instances)?;
+            let mut status = WakeTaskStatus {
+                exists: true,
+                enabled: task.Enabled()?.0 != 0,
+                wake_to_run: wake.0 != 0,
+                requires_update: run_level != TASK_RUNLEVEL_LUA
+                    || instances != TASK_INSTANCES_PARALLEL,
+                next_run: task.NextRunTime().ok().and_then(task_date),
+                ..Default::default()
+            };
+            let triggers = definition.Triggers()?;
+            let mut count = 0;
+            triggers.Count(&mut count)?;
+            if count > 0 {
+                let trigger = triggers.get_Item(1)?;
+                let mut start = BSTR::new();
+                trigger.StartBoundary(&mut start)?;
+                status.time = start
+                    .to_string()
+                    .split_once('T')
+                    .and_then(|(_, time)| time.get(..5))
+                    .map(str::to_owned);
+                if let Ok(weekly) = trigger.cast::<IWeeklyTrigger>() {
+                    let mut mask = 0;
+                    weekly.DaysOfWeek(&mut mask)?;
+                    status.days_of_week =
+                        (1..=7).filter(|day| mask & (1 << (day % 7)) != 0).collect();
+                }
+            }
+            Ok(status)
+        }
+    };
+    result().map_err(|err| format!("无法读取唤醒计划任务：{err}"))
+}
+
+fn task_date(date: f64) -> Option<NaiveDateTime> {
+    let mut value = SYSTEMTIME::default();
+    if date == 0.0 || unsafe { VariantTimeToSystemTime(date, &mut value) } == 0 {
+        return None;
+    }
+    NaiveDate::from_ymd_opt(value.wYear.into(), value.wMonth.into(), value.wDay.into())?
+        .and_hms_opt(
+            value.wHour.into(),
+            value.wMinute.into(),
+            value.wSecond.into(),
+        )
+}
+
+fn weekday_mask(days: &[u8]) -> Result<u8> {
+    days.iter().try_fold(0, |mask, day| {
+        if !(1..=7).contains(day) {
+            return Err("星期编号须为 1（周一）至 7（周日）".into());
+        }
+        Ok(mask | (1 << (day % 7)))
+    })
+}
+
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn wake_task_xml(
+    time: &str,
+    days: &[u8],
+    date: NaiveDate,
+    exe: &Path,
+    sid: &str,
+) -> Result<String> {
+    if time.len() != 5 || NaiveTime::parse_from_str(time, "%H:%M").is_err() {
+        return Err("唤醒时间须使用 HH:MM".into());
+    }
+    let mask = weekday_mask(days)?;
+    let schedule = if mask == 0 {
+        "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>".into()
+    } else {
+        let days: String = WEEKDAYS
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .map(|(_, day)| format!("<{day}/>"))
+            .collect();
+        format!("<ScheduleByWeek><WeeksInterval>1</WeeksInterval><DaysOfWeek>{days}</DaysOfWeek></ScheduleByWeek>")
+    };
+    let path_text = |path: &Path| {
+        path.to_str()
+            .map(xml_text)
+            .ok_or_else(|| "程序路径无法编码为 XML".to_owned())
+    };
+    let command = path_text(exe)?;
+    let directory = path_text(exe.parent().ok_or("缺少程序目录")?)?;
+    let sid = xml_text(sid);
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><URI>{WAKE_TASK}</URI></RegistrationInfo>
+  <Triggers><CalendarTrigger>
+    <StartBoundary>{date}T{time}:00</StartBoundary><Enabled>true</Enabled>{schedule}
+  </CalendarTrigger></Triggers>
+  <Principals><Principal id="User">
+    <UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>
+  </Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>false</StartWhenAvailable><WakeToRun>true</WakeToRun>
+  </Settings>
+  <Actions Context="User"><Exec>
+    <Command>{command}</Command><Arguments>--run-scheduled</Arguments><WorkingDirectory>{directory}</WorkingDirectory>
+  </Exec></Actions>
+</Task>"#
+    ))
+}
+
+fn current_user_sid() -> Result<String> {
+    let data = token_user(unsafe { GetCurrentProcess() }).ok_or("无法读取当前登录用户")?;
+    let user = unsafe { &*data.as_ptr().cast::<TOKEN_USER>() };
+    let mut text = null_mut();
+    if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    let sid = unsafe { windows::core::PCWSTR(text).to_string() };
+    unsafe { LocalFree(text.cast()) };
+    sid.map_err(|err| err.to_string())
+}
+
+pub fn is_standard_process() -> bool {
+    let mut token = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut returned = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    ok != 0 && elevation.TokenIsElevated == 0
+}
+
+pub fn register_wake_task(time: &str, days: &[u8]) -> Result<WakeTaskStatus> {
+    let _edit = WAKE_TASK_EDIT.lock().unwrap();
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let xml = wake_task_xml(
+        time,
+        days,
+        Local::now().date_naive(),
+        &exe,
+        &current_user_sid()?,
+    )?;
+    let bytes: Vec<u8> = std::iter::once(0xfeff)
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let mut temp = tempfile::Builder::new()
+        .prefix("chainpilot-wake-")
+        .suffix(".xml")
+        .tempfile()
+        .map_err(|err| err.to_string())?;
+    temp.write_all(&bytes)
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|err| err.to_string())?;
+    let temp = temp.into_temp_path();
+    // Keep a verified read handle open without write/delete sharing while the elevated process reads it.
+    let mut locked: File = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&temp)
+        .map_err(|err| err.to_string())?;
+    let mut verified = Vec::new();
+    Read::by_ref(&mut locked)
+        .take(bytes.len() as u64 + 1)
+        .read_to_end(&mut verified)
+        .map_err(|err| err.to_string())?;
+    if verified != bytes {
+        return Err("计划任务临时 XML 已改变".into());
+    }
+    let xml_path = temp.to_str().ok_or("计划任务临时文件路径无法编码")?;
+    elevated_schtasks(&format!(
+        r#"/Create /TN "{WAKE_TASK}" /XML {} /F"#,
+        quote_arg(xml_path)
+    ))?;
+    drop(locked);
+    temp.close().map_err(|err| err.to_string())?;
+    let status = get_wake_task_status()?;
+    if !status.exists
+        || !status.enabled
+        || !status.wake_to_run
+        || status.requires_update
+        || status.time.as_deref() != Some(time)
+        || weekday_mask(&status.days_of_week)? != weekday_mask(days)?
+    {
+        return Err("计划任务的实际设置与提交的时间、唤醒规则或运行权限不符".into());
+    }
+    Ok(status)
+}
+
+pub fn remove_wake_task() -> Result<WakeTaskStatus> {
+    let _edit = WAKE_TASK_EDIT.lock().unwrap();
+    let status = get_wake_task_status()?;
+    if !status.exists {
+        return Ok(status);
+    }
+    elevated_schtasks(&format!(r#"/Delete /TN "{WAKE_TASK}" /F"#))?;
+    let status = get_wake_task_status()?;
+    if status.exists {
+        return Err("计划任务仍存在".into());
+    }
+    Ok(status)
+}
+
+fn elevated_schtasks(parameters: &str) -> Result<()> {
+    let _com = ComApartment::enter().map_err(|err| err.to_string())?;
+    let verb = wide("runas");
+    let program = wide(system_program("schtasks.exe"));
+    let arguments = wide(parameters);
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb.as_ptr(),
+        lpFile: program.as_ptr(),
+        lpParameters: arguments.as_ptr(),
+        nShow: SW_HIDE,
+        ..Default::default()
+    };
+    if unsafe { ShellExecuteExW(&mut request) } == 0 || request.hProcess.is_null() {
+        return Err(format!(
+            "无法提权运行 schtasks：{}",
+            io::Error::last_os_error()
+        ));
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(request.hProcess) };
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), 60_000) } {
+        WAIT_OBJECT_0 => (),
+        WAIT_TIMEOUT => return Err("等待 schtasks 结束超时".into()),
+        _ => return Err(io::Error::last_os_error().to_string()),
+    }
+    let mut code = 0;
+    if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    if code != 0 {
+        return Err(format!("schtasks 执行失败（退出码 {code}）"));
+    }
+    Ok(())
+}
 
 pub fn set_autostart(enabled: bool) -> Result<()> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -92,6 +428,28 @@ pub fn open_path(path: &std::path::Path) -> Result<()> {
         return Err(format!("无法打开路径（Windows 错误 {}）", code as isize));
     }
     Ok(())
+}
+
+pub fn reveal_file(path: &Path) -> Result<()> {
+    let _com = ComApartment::enter().map_err(|err| err.to_string())?;
+    let path = wide(path);
+    let mut item = null_mut();
+    unsafe {
+        windows::core::HRESULT(SHParseDisplayName(
+            path.as_ptr(),
+            null_mut(),
+            &mut item,
+            0,
+            null_mut(),
+        ))
+        .ok()
+        .map_err(|err| err.to_string())?;
+        let result = SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0);
+        CoTaskMemFree(Some(item.cast()));
+        windows::core::HRESULT(result)
+            .ok()
+            .map_err(|err| err.to_string())
+    }
 }
 
 pub fn execute_post_action(action: PostAction) -> Result<()> {
@@ -440,6 +798,38 @@ pub fn send_webhook(config: &NotificationConfig, notification: &Notification) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wake_task_xml_escapes_paths_and_uses_windows_weekday_mask() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let exe = Path::new(r"C:\Games & Tools'\链航\chainpilot.exe");
+        let xml = wake_task_xml("05:30", &[1, 3, 7, 3], date, exe, "S-1-5-21-1000").unwrap();
+        assert_eq!(weekday_mask(&[1, 3, 7, 3]).unwrap(), 0b0001011);
+        assert_eq!(weekday_mask(&[1, 2, 3, 4, 5, 6, 7]).unwrap(), 0b1111111);
+        assert!(xml.contains("<WakeToRun>true</WakeToRun>"));
+        assert!(xml.contains("<StartWhenAvailable>false</StartWhenAvailable>"));
+        assert!(xml.contains("<StartBoundary>2026-12-10T05:30:00</StartBoundary>"));
+        assert!(xml.contains("<DaysOfWeek><Sunday/><Monday/><Wednesday/></DaysOfWeek>"));
+        assert!(xml.contains(r"<Command>C:\Games &amp; Tools&apos;\链航\chainpilot.exe</Command>"));
+        assert!(
+            xml.contains(r"<WorkingDirectory>C:\Games &amp; Tools&apos;\链航</WorkingDirectory>")
+        );
+        assert!(xml.contains("<Arguments>--run-scheduled</Arguments>"));
+        assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(wake_task_xml("05:30", &[], date, exe, "sid")
+            .unwrap()
+            .contains("<DaysInterval>1</DaysInterval>"));
+        assert!(wake_task_xml("25:00", &[], date, exe, "sid").is_err());
+        assert!(wake_task_xml("05:30", &[0, 8], date, exe, "sid").is_err());
+    }
+
+    #[test]
+    fn wake_task_xml_uses_least_privilege_and_allows_subsequent_launches() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let exe = Path::new(r"C:\ChainPilot\chainpilot.exe");
+        let xml = wake_task_xml("05:30", &[], date, exe, "sid").unwrap();
+        assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(xml.contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>"));
+    }
     use super::*;
     use std::{
         io::{BufRead, BufReader, Read, Write},

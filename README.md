@@ -10,10 +10,10 @@ ChainPilot runs Windows desktop tasks in order. Build a pipeline from executable
 
 ## Download
 
-From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.0.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
+When v1.1.0 is available in [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.1.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
 
 ```powershell
-Get-FileHash .\chainpilot-v1.0.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.1.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -21,8 +21,8 @@ Extract the archive and double-click `chainpilot.exe`. ChainPilot requires Windo
 
 ## First run
 
-1. Open **任务链** and select **新增步骤**. Use an executable name from PATH or its full path. For PowerShell scripts, enter `powershell.exe` and pass `["-NoProfile","-File","C:\\Scripts\\task.ps1"]` as the JSON argument array.
-2. Select **试跑** to try just that step, or **运行全部** to run the enabled steps in order. **从此续跑** starts at the selected position and skips disabled steps. Use **实时日志** and **历史战报** to inspect results.
+1. Open **任务链** and select **新增步骤** or **从模板新增**. Use an executable name from PATH or its full path. For PowerShell scripts, enter `powershell.exe` and pass `["-NoProfile","-File","C:\\Scripts\\task.ps1"]` as the JSON argument array.
+2. Select **试跑** to try one step or **一键运行全部** to run all enabled steps in order. **继续未完成** starts at the first enabled step without a successful result today and then runs the remaining enabled steps in order. **从此续跑** starts at the selected position. Use **实时日志** and **历史战报** to inspect individual steps and run history.
 3. In **设置**, configure local schedule, sign-in startup, notifications, and the completion action. Closing the window hides it to the tray. Use **退出** from the tray menu to end the app.
 
 To try the shipped example, open the configuration directory from Settings, quit ChainPilot, then copy `config.example.json` there as `config.json` after backing up any existing configuration. Start ChainPilot and try the sample step. It prints one line of text.
@@ -30,16 +30,20 @@ To try the shipped example, open the configuration directory from Settings, quit
 | Location | Default | Override |
 | --- | --- | --- |
 | Configuration and history | `%APPDATA%\chainpilot\config.json` and `history.json` | `CHAINPILOT_CONFIG_DIR` |
+| Imported avatars | `%APPDATA%\chainpilot\icons` | Follows the configuration directory |
 | Run logs | `%LOCALAPPDATA%\chainpilot\logs` | `CHAINPILOT_LOG_DIR` |
+| Failure screenshots | `%LOCALAPPDATA%\chainpilot\screenshots` | Uses `LOCALAPPDATA` |
 
-Use absolute paths for overrides. If the work directory is empty, child commands start in the configuration directory. Invalid JSON or values are backed up as `*.broken`. History retains the most recent 200 runs. Logs remain in the logs directory until you remove them.
+Use absolute paths for overrides. If the work directory is empty, child commands start in the configuration directory. Invalid JSON or values are backed up as `*.broken`. ChainPilot retains the latest 200 runs plus any runs still within the 366-day history window. Logs remain on disk until you remove them. Choose an avatar through the native picker or extract an icon from an executable. If an older configuration points to an external avatar, select that image again to import it.
 
 ## Execution rules
 
 - Each step can run a `cmd.exe` pre-hook, a main executable, and a `cmd.exe` post-hook. The timeout applies independently to each invocation. A pre-hook failure skips the main executable. The post-hook still runs unless the run was aborted. The main executable is the only invocation retried.
-- After an exhausted failure, the chain proceeds to the next enabled step. ChainPilot cancels the full Job Object at timeout or abort. It waits for assigned descendants on normal completion. Avoid tasks that start an intentionally long-lived process.
+- After an exhausted failure, the chain proceeds to the next enabled step. Normally it waits for processes assigned to the Job Object and stops them on timeout or abort. Enable `detached_children` to continue when the main program exits without waiting for descendants that have detached into the background.
 - Enter an exact `.exe` basename for optional cleanup. Cleanup is limited to your user and session. An unrelated application in the same session can have the same name.
-- Scheduled runs need ChainPilot in the tray and the user logged in. The current local minute must match. A busy or missed slot is skipped, and a date is consumed at most once. Empty weekdays means every day.
+- The tray scheduler matches the local minute while you are logged in. You can also register the optional Windows wake task in Settings. Windows requests administrator confirmation to register or remove it. The task starts or forwards to ChainPilot in the logged-in account at ordinary privilege. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
+- A trigger received while busy waits until the chain and countdown are idle on the same day. A successful worker launch consumes the day's slot. Missed triggers are not backfilled. Re-register any old wake task in Settings to apply the new privilege and instance policy.
+- Failure screenshots are off by default. With both the global and step switches enabled, failed or timed-out steps capture the primary display and write a local PNG beside the default logs directory. The default retention is 14 days. Mute, HDR, and Bluetooth are restored on a best-effort basis. A forced exit or device change can prevent restoration.
 - Completion actions run after a successful chain and a cancellable countdown of 5–3600 seconds. The `sleep` action requests Windows hibernation. Availability depends on Windows power settings. Single-step tests record their results without sending completion notifications or launching completion actions.
 
 ## Webhook
@@ -62,7 +66,7 @@ Fields inside strings are JSON-escaped. Outside strings, string fields are quote
 
 ## Build and test
 
-Use Node.js 22.18+ (or a newer LTS), Rust stable x86_64 MSVC, Visual Studio C++ Build Tools, and the Windows SDK.
+Use Node.js 22.18+ (or a newer LTS), Rust stable x86_64 MSVC, Visual Studio C++ Build Tools, and the Windows SDK. Install the matching Rust notices with `rustup component add rust-docs`.
 
 ```powershell
 npm ci
@@ -70,11 +74,11 @@ npm test
 npm run build
 Push-Location src-tauri
 cargo test --locked
-cargo build --release --locked --features custom-protocol
 Pop-Location
-node scripts/pack-release.mjs --tag v1.0.0
+node scripts/build-release.mjs
+node scripts/pack-release.mjs --tag v1.1.0
 ```
 
-The packaging script validates the three version manifests and the x64 executable format. It writes the portable ZIP and checksum file to `dist-release`. [Release CI](.github/workflows/release.yml) verifies the tag, build commit, and checksum before creating a draft release.
+The build script runs `cargo build --release --locked --features custom-protocol` with Rust path remapping. Packaging checks the manifest and lockfile versions, the x64 executable format, and build-machine strings. It writes the portable ZIP and checksum file to `dist-release`. The release workflow verifies the tag, build commit, and checksum before creating a draft. [Release workflow](.github/workflows/release.yml)
 
-ChainPilot source and original artwork are MIT licensed. Upstream dependencies keep their own licenses and notices. See [LICENSE](LICENSE) and the locked dependency manifests.
+ChainPilot source and original artwork are MIT licensed. The portable ZIP includes the upstream notices and Rust Standard Library copyright information. [LICENSE](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security policy](SECURITY.md)

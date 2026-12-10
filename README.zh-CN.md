@@ -10,10 +10,10 @@
 
 ## 下载便携包
 
-在 [Releases](https://github.com/Selenyc/chainpilot/releases) 从同一版本下载 `chainpilot-v1.0.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。
+v1.1.0 发布后，从同一版本下载 `chainpilot-v1.1.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
 
 ```powershell
-Get-FileHash .\chainpilot-v1.0.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.1.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -21,8 +21,8 @@ Get-Content .\SHA256SUMS.txt
 
 ## 首次配置
 
-1. 在「任务链」里点「新增步骤」。填写程序的绝对路径，或 PATH 中的程序名。运行 PowerShell 脚本时，执行程序可填 `powershell.exe`，参数填 `["-NoProfile","-File","C:\\Scripts\\task.ps1"]`。
-2. 「试跑」只跑指定步骤。「运行全部」按顺序运行已启用步骤。「从此续跑」从所选位置开始，跳过停用步骤。结果可在「实时日志」和「历史战报」中查看。
+1. 在「任务链」里点「新增步骤」或「从模板新增」。填写程序的绝对路径，或 PATH 中的程序名。运行 PowerShell 脚本时，执行程序可填 `powershell.exe`，参数填 `["-NoProfile","-File","C:\\Scripts\\task.ps1"]`。
+2. 「试跑」只跑指定步骤。「一键运行全部」按顺序运行已启用步骤。「继续未完成」从今天首个尚未成功的已启用步骤开始，按顺序运行其后的已启用步骤。「从此续跑」从所选位置开始。结果可在「实时日志」和「历史战报」中查看。
 3. 在「设置」配置定时、开机自启、通知和收尾动作。关闭主窗口会隐藏到托盘。需要结束程序时，在托盘菜单点「退出」。
 
 也可以试用便携包里的示例。先从设置打开配置目录，然后从托盘退出链航。在备份现有配置后，将 `config.example.json` 复制到配置目录并改名为 `config.json`。重新打开链航，试跑示例步骤即可看到一行输出。
@@ -30,16 +30,20 @@ Get-Content .\SHA256SUMS.txt
 | 用途 | 默认位置 | 可覆盖的环境变量 |
 | --- | --- | --- |
 | 配置和历史 | `%APPDATA%\chainpilot\config.json`、`history.json` | `CHAINPILOT_CONFIG_DIR` |
+| 已导入头像 | `%APPDATA%\chainpilot\icons` | 随配置目录变化 |
 | 运行日志 | `%LOCALAPPDATA%\chainpilot\logs` | `CHAINPILOT_LOG_DIR` |
+| 失败截图 | `%LOCALAPPDATA%\chainpilot\screenshots` | 使用 `LOCALAPPDATA` |
 
-覆盖路径须为绝对路径。工作目录留空时，命令从配置目录启动。配置损坏时会备份为 `*.broken` 并回退到默认值。历史保留最近 200 次，磁盘日志可自行按需清理。
+覆盖路径须为绝对路径。工作目录留空时，命令从配置目录启动。配置损坏时会备份为 `*.broken` 并回退到默认值。链航保留最近 200 次运行和 366 天窗口内的其他记录。磁盘日志可按需清理。头像可以通过文件选择器导入，也可以从执行程序提取图标。旧配置若指向外部图片，请重新选择该图片以导入。
 
 ## 运行规则
 
 - 每步可以设置前置命令、主命令和后置命令。前后置由 `cmd.exe` 执行。超时分别应用到每次调用。前置命令失败时跳过主命令。后置命令仍会执行，已中止时跳过。仅主命令会重试。
-- 单步用完重试后失败，整链继续运行后续已启用步骤。超时或中止会终结 Job Object 内的进程树。正常结束时会等同一 Job 中的后代进程退出。请避免在步骤里启动需要长期驻留的程序。
+- 单步用完重试后失败，整链继续运行后续已启用步骤。默认会等待同一 Job Object 中的后代进程，超时或中止时会结束该进程树。开启 `detached_children` 后，主程序退出即继续，不等待已脱离后台进程。
 - 可选的残留进程清理按完整的 `.exe` 文件名匹配，限于同一用户与会话。当前会话里与清理项同名的其他程序也可能被结束。
-- 定时需要用户已登录且链航在托盘运行。按本地时钟匹配分钟，同一天最多触发一次。任务忙时跳过当次，错过时段时不补跑。星期留空表示每天。
+- 托盘定时在用户登录后按本地分钟触发。也可在设置里注册 Windows 唤醒任务。注册或移除时需要管理员确认。触发时用已登录用户的普通权限启动链航，或转发到已有实例。能否从休眠唤醒取决于 Windows 和硬件的唤醒计时器。星期留空表示每天。
+- 收到定时触发时若正在运行或倒计时，会等到当天空闲再启动。运行线程启动后才消耗当天名额。错过的触发不补跑。已有旧唤醒任务可在设置中重新注册，应用新版权限和实例策略。
+- 失败截图默认关闭。全局和步骤开关同时打开时，失败或超时仅截取主屏，保存在默认日志旁的本机 `screenshots` 目录，默认保留 14 天。静音、HDR 和蓝牙只做尽力恢复，强制结束链航或设备变动时可能无法恢复。
 - 整链成功后才执行收尾动作，倒计时可设为 5 至 3600 秒，期间可取消。`sleep` 对应 Windows 休眠，是否可用取决于系统电源设置。单步试跑只记结果，不触发完成通知或收尾动作。
 
 ## Webhook 示例
@@ -62,7 +66,7 @@ Get-Content .\SHA256SUMS.txt
 
 ## 本地构建
 
-需要 Node.js 22.18 以上版本、Rust stable x86_64 MSVC、Visual Studio C++ Build Tools 和 Windows SDK。
+需要 Node.js 22.18 以上版本、Rust stable x86_64 MSVC、Visual Studio C++ Build Tools 和 Windows SDK。用 `rustup component add rust-docs` 安装对应工具链的标准库许可声明。
 
 ```powershell
 npm ci
@@ -70,11 +74,11 @@ npm test
 npm run build
 Push-Location src-tauri
 cargo test --locked
-cargo build --release --locked --features custom-protocol
 Pop-Location
-node scripts/pack-release.mjs --tag v1.0.0
+node scripts/build-release.mjs
+node scripts/pack-release.mjs --tag v1.1.0
 ```
 
-打包脚本校对三个版本清单和 EXE 的 x64 格式，将便携包与 SHA-256 校验表写到 `dist-release`。[发布工作流](.github/workflows/release.yml) 校验标签、构建提交和校验表后，创建 Release 草稿。
+构建脚本为 `cargo build --release --locked --features custom-protocol` 设置 Rust 路径重映射。打包脚本校对清单与锁文件版本，检查 EXE 的 x64 格式并扫描本机构建路径，再将便携包和 SHA-256 校验表写到 `dist-release`。发布工作流校验标签、构建提交和校验表后创建 Release 草稿。[发布工作流](.github/workflows/release.yml)
 
-链航源码和原创图标使用 MIT 协议。第三方依赖保留上游许可与声明，见 [LICENSE](LICENSE) 和依赖锁文件。
+链航源码和原创图标使用 MIT 许可证。便携包内附第三方依赖及 Rust 标准库的版权和许可声明。[LICENSE](LICENSE) · [第三方许可声明](THIRD_PARTY_NOTICES.md) · [安全政策](SECURITY.md)

@@ -22,6 +22,48 @@ pub struct StepConfig {
     pub pre_command: Option<String>,
     pub post_command: Option<String>,
     pub cleanup_processes: Vec<String>,
+    #[serde(default)]
+    pub detached_children: bool,
+    #[serde(default = "default_group")]
+    pub group: String,
+    #[serde(default)]
+    pub accent_color: String,
+    #[serde(default = "default_icon")]
+    pub icon: String,
+    #[serde(default)]
+    pub avatar_path: Option<String>,
+    #[serde(default = "enabled")]
+    pub capture_on_failure: bool,
+}
+
+fn default_group() -> String {
+    "默认分组".into()
+}
+
+fn default_icon() -> String {
+    "terminal".into()
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn deserialize_steps<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<StepConfig>, D::Error> {
+    const COLORS: [&str; 6] = [
+        "#0f6cbd", "#15756b", "#6941a5", "#956118", "#355c9b", "#ad4568",
+    ];
+    let mut steps = Vec::<StepConfig>::deserialize(deserializer)?;
+    for step in &mut steps {
+        if step.accent_color.is_empty() {
+            let hash = step.id.bytes().fold(0usize, |hash, byte| {
+                hash.wrapping_mul(31).wrapping_add(usize::from(byte))
+            });
+            step.accent_color = COLORS[hash % COLORS.len()].into();
+        }
+    }
+    Ok(steps)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -81,11 +123,58 @@ pub struct NotificationConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(default, deserialize_with = "deserialize_steps")]
     pub steps: Vec<StepConfig>,
     pub schedule: ScheduleConfig,
     pub post_action: PostActionConfig,
     pub notification: NotificationConfig,
     pub autostart: bool,
+    pub environment: EnvironmentGuardConfig,
+    pub ui: UiConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct EnvironmentGuardConfig {
+    pub mute_during_run: bool,
+    pub capture_on_failure: bool,
+    pub screenshot_retention_days: u32,
+    pub check_resolution: bool,
+    pub expected_width: u32,
+    pub expected_height: u32,
+    pub resolution_mismatch_policy: String,
+    pub disable_hdr_during_run: bool,
+    pub disable_bluetooth_during_run: bool,
+}
+
+impl Default for EnvironmentGuardConfig {
+    fn default() -> Self {
+        Self {
+            mute_during_run: false,
+            capture_on_failure: false,
+            screenshot_retention_days: 14,
+            check_resolution: false,
+            expected_width: 1920,
+            expected_height: 1080,
+            resolution_mismatch_policy: "warn".into(),
+            disable_hdr_during_run: false,
+            disable_bluetooth_during_run: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub theme: String,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: "system".into(),
+        }
+    }
 }
 
 impl Config {
@@ -137,6 +226,17 @@ impl Config {
         if !(5..=3600).contains(&self.post_action.countdown_secs) {
             return Err("收尾倒计时须在 5 至 3600 秒之间".into());
         }
+        if !matches!(
+            self.environment.resolution_mismatch_policy.as_str(),
+            "warn" | "abort"
+        ) || self.environment.expected_width == 0
+            || self.environment.expected_height == 0
+        {
+            return Err("分辨率设置须使用正数尺寸和 warn 或 abort 策略".into());
+        }
+        if !matches!(self.ui.theme.as_str(), "system" | "light" | "dark") {
+            return Err("主题须为 system、light 或 dark".into());
+        }
         Ok(())
     }
 }
@@ -145,6 +245,7 @@ impl Config {
 pub struct Paths {
     pub config_dir: PathBuf,
     pub log_dir: PathBuf,
+    pub screenshot_dir: PathBuf,
 }
 
 impl Paths {
@@ -161,6 +262,11 @@ impl Paths {
         Ok(Self {
             config_dir: locate("CHAINPILOT_CONFIG_DIR", "APPDATA", "chainpilot")?,
             log_dir: locate("CHAINPILOT_LOG_DIR", "LOCALAPPDATA", "chainpilot\\logs")?,
+            screenshot_dir: env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or("LOCALAPPDATA 须指向绝对路径")?
+                .join(r"chainpilot\screenshots"),
         })
     }
 
@@ -210,6 +316,73 @@ pub fn load_json<T: DeserializeOwned + Default>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_config_gets_compatible_defaults_and_stable_step_colors() {
+        let old_step = |id: &str| {
+            serde_json::json!({
+                "id": id, "name": id, "enabled": true, "command": "cmd.exe", "args": [],
+                "timeout_minutes": 2, "retry_count": 0, "retry_delay_secs": 0,
+                "cleanup_processes": []
+            })
+        };
+        let legacy =
+            serde_json::json!({ "steps": [old_step("a"), old_step("b")], "autostart": true });
+        let config: Config = serde_json::from_value(legacy).unwrap();
+        config.validate().unwrap();
+        assert!(config.autostart);
+        assert_eq!(config.ui.theme, "system");
+        let env = &config.environment;
+        assert!(
+            !env.mute_during_run
+                && !env.disable_hdr_during_run
+                && !env.disable_bluetooth_during_run
+        );
+        assert!(!env.check_resolution && !env.capture_on_failure);
+        let partial: EnvironmentGuardConfig =
+            serde_json::from_str(r#"{"mute_during_run":true}"#).unwrap();
+        assert!(!partial.capture_on_failure);
+        let opted_in: EnvironmentGuardConfig =
+            serde_json::from_str(r#"{"capture_on_failure":true}"#).unwrap();
+        assert!(opted_in.capture_on_failure);
+        assert_eq!(
+            (
+                env.screenshot_retention_days,
+                env.expected_width,
+                env.expected_height
+            ),
+            (14, 1920, 1080)
+        );
+        assert_eq!(env.resolution_mismatch_policy, "warn");
+        assert_eq!(config.steps[0].group, "默认分组");
+        assert_eq!(config.steps[0].icon, "terminal");
+        assert_eq!(config.steps[0].avatar_path, None);
+        assert!(config.steps[0].capture_on_failure);
+        assert!(!config.steps[0].detached_children);
+        assert_ne!(config.steps[0].accent_color, config.steps[1].accent_color);
+        let mut config = config;
+        let avatar = "C:/Users/Example/AppData/Roaming/chainpilot/icons/a.png";
+        config.steps[0].avatar_path = Some(avatar.into());
+        let serialized = serde_json::to_value(&config).unwrap();
+        assert_eq!(serialized["steps"][0]["avatar_path"], avatar);
+        assert!(serialized["steps"][1]["avatar_path"].is_null());
+        assert_eq!(serialized["steps"][0]["detached_children"], false);
+        let roundtrip: Config = serde_json::from_value(serialized).unwrap();
+        assert_eq!(roundtrip.steps[0].avatar_path.as_deref(), Some(avatar));
+        assert_eq!(roundtrip.steps[1].avatar_path, None);
+        assert_eq!(
+            config.steps[0].accent_color,
+            roundtrip.steps[0].accent_color
+        );
+    }
+
+    #[test]
+    fn example_config_is_valid() {
+        let config: Config =
+            serde_json::from_str(include_str!("../../config.example.json")).unwrap();
+        config.validate().unwrap();
+        assert!(config.steps.iter().all(|step| step.command == "cmd.exe"));
+    }
 
     #[test]
     fn atomically_replaces_and_reads_config() {

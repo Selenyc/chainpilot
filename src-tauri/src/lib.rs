@@ -1,5 +1,9 @@
+mod artifacts;
+mod avatars;
 mod config;
 mod engine;
+mod env_guard;
+mod history;
 mod job_runner;
 mod scheduler;
 mod system_ops;
@@ -8,7 +12,7 @@ use config::{Config, NotificationConfig, Paths, Result};
 use engine::{Engine, Event, Snapshot, Trigger};
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     thread,
@@ -61,6 +65,108 @@ fn save_config(config: Config, engine: State<'_, Arc<Engine>>) -> Result<()> {
     engine.save(config)
 }
 
+fn apply_window_theme(window: &tauri::WebviewWindow, theme: &str) -> Result<()> {
+    let preferred = match theme {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(preferred).map_err(|err| err.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::{
+            Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE},
+            Gdi::{RedrawWindow, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW},
+        };
+        let hwnd = window.hwnd().map_err(|err| err.to_string())?.0;
+        // Tao continues to handle OS theme changes once the preference is reset.
+        let effective = preferred
+            .map_or_else(|| window.theme(), Ok)
+            .map_err(|err| err.to_string())?;
+        let dark = i32::from(effective == tauri::Theme::Dark);
+        unsafe {
+            let status = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&raw const dark).cast(),
+                std::mem::size_of_val(&dark) as u32,
+            );
+            // Older Windows versions fall back to Tao's native theme handling.
+            if status >= 0 {
+                RedrawWindow(
+                    hwnd,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_window_theme(theme: String, window: tauri::WebviewWindow) -> Result<()> {
+    apply_window_theme(&window, &theme)
+}
+
+#[tauri::command]
+async fn read_step_avatar(path: String, engine: State<'_, Arc<Engine>>) -> Result<String> {
+    let config = engine.paths.config_dir.clone();
+    blocking(move || avatars::read(&config, path.as_ref())).await
+}
+
+#[tauri::command]
+async fn pick_step_avatar(
+    window: tauri::WebviewWindow,
+    step_id: String,
+    engine: State<'_, Arc<Engine>>,
+) -> Result<Option<String>> {
+    let config = engine.paths.config_dir.clone();
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let owner = window.clone();
+    // Enter the native modal loop after returning from the WebView2 IPC callback.
+    window
+        .run_on_main_thread(move || {
+            let result = owner
+                .hwnd()
+                .map_err(|err| err.to_string())
+                .and_then(|hwnd| avatars::pick(hwnd.0));
+            let _ = sender.try_send(result);
+        })
+        .map_err(|err| err.to_string())?;
+    let selected = receiver
+        .recv()
+        .await
+        .ok_or_else(|| "图片选择窗口已关闭".to_string())??;
+    blocking(move || {
+        selected
+            .map(|path| avatars::import(&config, path.as_ref(), &step_id))
+            .transpose()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn extract_exe_icon(
+    exe_path: String,
+    step_id: String,
+    working_dir: Option<String>,
+    engine: State<'_, Arc<Engine>>,
+) -> Result<String> {
+    let config_dir = engine.paths.config_dir.clone();
+    blocking(move || {
+        let cwd = working_dir
+            .as_deref()
+            .map(std::path::Path::new)
+            .unwrap_or(&config_dir);
+        let exe = job_runner::resolve(&exe_path, Some(cwd)).map_err(|err| err.to_string())?;
+        avatars::extract(&config_dir, &exe, &step_id)
+    })
+    .await
+}
+
 #[tauri::command]
 fn start_run(
     trigger: Trigger,
@@ -107,6 +213,87 @@ fn open_history_log(id: String, engine: State<'_, Arc<Engine>>) -> Result<()> {
     system_ops::open_path(&path)
 }
 
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+fn get_matrix_history(days: Option<u32>, engine: State<'_, Arc<Engine>>) -> history::MatrixHistory {
+    engine.matrix_history(days)
+}
+
+#[tauri::command]
+async fn read_screenshot_base64(path: String, engine: State<'_, Arc<Engine>>) -> Result<String> {
+    let directory = engine.paths.screenshot_dir.clone();
+    blocking(move || artifacts::read_screenshot(&directory, path.as_ref())).await
+}
+
+fn history_artifact_path(
+    engine: &Engine,
+    path: Option<String>,
+    run_id: Option<String>,
+) -> Result<std::path::PathBuf> {
+    match (path, run_id) {
+        (Some(path), _) => Ok(path.into()),
+        (None, Some(id)) => engine.history_log(&id),
+        _ => Err("缺少日志路径或运行记录 ID".into()),
+    }
+}
+
+#[tauri::command]
+async fn read_step_log(
+    path: Option<String>,
+    tail_lines: Option<usize>,
+    run_id: Option<String>,
+    engine: State<'_, Arc<Engine>>,
+) -> Result<String> {
+    let directory = engine.paths.log_dir.clone();
+    let path = history_artifact_path(&engine, path, run_id)?;
+    blocking(move || artifacts::read_log(&directory, &path, tail_lines)).await
+}
+
+#[tauri::command]
+async fn reveal_step_log(
+    path: Option<String>,
+    run_id: Option<String>,
+    engine: State<'_, Arc<Engine>>,
+) -> Result<()> {
+    let directory = engine.paths.log_dir.clone();
+    let path = history_artifact_path(&engine, path, run_id)?;
+    blocking(move || {
+        let _file = artifacts::open_artifact(&directory, &path, "log")?;
+        system_ops::reveal_file(&path)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_environment_status() -> Result<env_guard::EnvironmentStatus> {
+    blocking(|| Ok(env_guard::status())).await
+}
+
+#[tauri::command]
+async fn get_wake_task_status() -> Result<system_ops::WakeTaskStatus> {
+    blocking(system_ops::get_wake_task_status).await
+}
+
+#[tauri::command]
+async fn register_wake_task(
+    time: String,
+    days_of_week: Vec<u8>,
+) -> Result<system_ops::WakeTaskStatus> {
+    blocking(move || system_ops::register_wake_task(&time, &days_of_week)).await
+}
+
+#[tauri::command]
+async fn remove_wake_task() -> Result<system_ops::WakeTaskStatus> {
+    blocking(system_ops::remove_wake_task).await
+}
+
 #[tauri::command]
 async fn test_notification(config: NotificationConfig, app: AppHandle) -> Result<()> {
     let notify = system_ops::Notification::sample();
@@ -142,13 +329,27 @@ async fn test_notification(config: NotificationConfig, app: AppHandle) -> Result
 }
 
 pub fn run() {
+    let cold_scheduled = std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--run-scheduled");
+    let allow_scheduling = system_ops::is_standard_process();
+    if cold_scheduled && !allow_scheduling {
+        // Old task definitions may still request elevation. Never run their schedules.
+        return;
+    }
+    let scheduled = Arc::new(AtomicBool::new(cold_scheduled));
+    let forwarded = scheduled.clone();
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            if !args.iter().any(|arg| arg == "--minimized") {
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _| {
+            if args.iter().skip(1).any(|arg| arg == "--run-scheduled") {
+                if allow_scheduling {
+                    forwarded.store(true, Ordering::Release);
+                }
+            } else if !args.iter().any(|arg| arg == "--minimized") {
                 show(app);
             }
         }))
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
             let generation = Arc::new(AtomicU64::new(0));
             app.manage(generation.clone());
@@ -173,6 +374,9 @@ pub fn run() {
                 },
             )
             .map_err(std::io::Error::other)?;
+            if let Some(window) = app.get_webview_window("main") {
+                apply_window_theme(&window, &engine.ui_theme()).map_err(std::io::Error::other)?;
+            }
             app.manage(engine.clone());
             let run = MenuItem::with_id(app, "run", "立即运行全部", true, None::<&str>)?;
             let abort = MenuItem::with_id(app, "abort", "中止任务", true, None::<&str>)?;
@@ -234,11 +438,18 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            thread::spawn(move || loop {
-                engine.tick(chrono::Local::now());
-                thread::sleep(Duration::from_secs(2));
-            });
-            if !std::env::args_os().any(|arg| arg == "--minimized") {
+            let scheduled = scheduled.clone();
+            if allow_scheduling {
+                thread::spawn(move || loop {
+                    let now = chrono::Local::now();
+                    if scheduled.swap(false, Ordering::AcqRel) {
+                        engine.wake_scheduled(now);
+                    }
+                    engine.tick(now);
+                    thread::sleep(Duration::from_secs(2));
+                });
+            }
+            if !cold_scheduled && !std::env::args_os().any(|arg| arg == "--minimized") {
                 show(app.handle());
             }
             Ok(())
@@ -252,6 +463,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             save_config,
+            set_window_theme,
+            read_step_avatar,
+            pick_step_avatar,
+            extract_exe_icon,
             start_run,
             abort_run,
             cancel_post_action,
@@ -259,7 +474,15 @@ pub fn run() {
             open_log_dir,
             open_config_dir,
             open_history_log,
-            test_notification
+            test_notification,
+            get_matrix_history,
+            read_screenshot_base64,
+            read_step_log,
+            reveal_step_log,
+            get_environment_status,
+            get_wake_task_status,
+            register_wake_task,
+            remove_wake_task
         ])
         .run(tauri::generate_context!())
         .expect("ChainPilot desktop runtime failed");

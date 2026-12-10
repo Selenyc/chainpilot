@@ -2,7 +2,7 @@
 
 ## Supported releases
 
-Security fixes are issued for the latest 1.x release.
+Security fixes are issued for the latest 1.x release. The controls below describe v1.1.0.
 
 ## Reporting a vulnerability
 
@@ -10,6 +10,10 @@ Use [GitHub private vulnerability reporting](https://github.com/Selenyc/chainpil
 
 ## Trust boundaries
 
-Steps and hooks execute with your Windows account's normal permissions. Review shared configurations before importing them. Treat the configuration directory as sensitive when it contains Webhook credentials. Process names in a cleanup list can match other applications in your Windows session.
+- Steps and hooks execute with the permissions of the application process. Run the tray app with ordinary permissions and review every command, hook, and cleanup entry in shared configurations. Cleanup entries can match other applications in the same user's session.
+- Windows requests administrator confirmation when registering or removing the wake task. The task definition uses the logged-in user's interactive token with `LeastPrivilege`. An elevated ChainPilot process skips scheduled execution, including legacy wake launches. Re-register legacy wake tasks in Settings to apply the new policy.
+- The WebView avatar reader checks the requested path and the opened file handle against the configuration directory's `icons` subdirectory. Supported images are PNG, JPEG, WebP, and ICO up to 2 MB. The native picker validates and imports selected files before the WebView reads them. Older external avatar paths need to be imported again.
+- Per-step log and screenshot previews are scoped to their designated directories. Failure screenshots require global and per-step opt-in. They capture only the primary display, are stored locally under `%LOCALAPPDATA%\chainpilot\screenshots`, and are kept for 14 days by default. Screenshot pixels can contain sensitive information.
+- Keep Webhook credentials, configuration, logs, and screenshots private. Configured notifications send JSON summaries to the selected endpoint.
 
 Verify release checksums against the matching release before running the executable.

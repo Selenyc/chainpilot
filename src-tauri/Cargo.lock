@@ -455,10 +455,12 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chainpilot"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "encoding_rs",
+ "png",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -466,6 +468,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tempfile",
+ "windows",
  "windows-sys 0.61.2",
  "winreg",
 ]
