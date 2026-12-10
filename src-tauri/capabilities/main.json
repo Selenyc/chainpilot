@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Listen for ChainPilot status and log events",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

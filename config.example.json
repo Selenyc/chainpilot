@@ -1,0 +1,27 @@
+{
+  "steps": [
+    {
+      "id": "hello",
+      "name": "示例 · 输出一行文本",
+      "enabled": true,
+      "command": "powershell.exe",
+      "args": ["-NoProfile", "-NonInteractive", "-Command", "Write-Output 'Hello from ChainPilot'"],
+      "working_dir": null,
+      "timeout_minutes": 2,
+      "retry_count": 1,
+      "retry_delay_secs": 5,
+      "pre_command": null,
+      "post_command": null,
+      "cleanup_processes": []
+    }
+  ],
+  "schedule": { "enabled": false, "time_hhmm": "05:00", "weekdays": [] },
+  "post_action": { "action": "none", "countdown_secs": 30 },
+  "notification": {
+    "desktop_enabled": false,
+    "webhook_url": "",
+    "webhook_headers": {},
+    "webhook_body_template": ""
+  },
+  "autostart": false
+}
