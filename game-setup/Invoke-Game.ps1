@@ -10,9 +10,17 @@ $ErrorActionPreference = 'Stop'
 $packages = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'games.json') |
     ConvertFrom-Json -AsHashtable).packages
 $package = $packages[$Game]
+$filename = [IO.Path]::GetFileName($Executable)
 $directory = [IO.Path]::GetDirectoryName($Executable)
+$embeddedEntry = $false
+if ([IO.Path]::IsPathFullyQualified($Executable) -and $package.okApp -and $filename -eq 'python.exe') {
+    $directory = [IO.Path]::GetFullPath((Join-Path $directory '../../../..'))
+    $embedded = Join-Path $directory "data/apps/$($package.okApp)"
+    $embeddedEntry = ([IO.Path]::GetFullPath($Executable) -eq (Join-Path $embedded 'python\python.exe')) -and
+        (Test-Path -LiteralPath (Join-Path $embedded 'working/main.py') -PathType Leaf)
+}
 if (![IO.Path]::IsPathFullyQualified($Executable) -or
-    [IO.Path]::GetFileName($Executable) -notin $package.executables -or
+    ($filename -notin $package.executables -and !$embeddedEntry) -or
     !(Test-Path -LiteralPath $Executable -PathType Leaf)) {
     Write-Output "预检失败：找不到 $($package.name) 的工具入口，请核对安装路径。"
     exit 2
@@ -66,6 +74,13 @@ if ($package.okApp) {
     $python = Join-Path $appDirectory 'python/python.exe'
     $main = Join-Path $appDirectory 'working/main.py'
     if ((Test-Path -LiteralPath $python -PathType Leaf) -and (Test-Path -LiteralPath $main -PathType Leaf)) {
+        $running = Get-Process -Name python,pythonw -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -and [IO.Path]::GetDirectoryName($_.Path) -eq [IO.Path]::GetDirectoryName($python)
+        }
+        if ($running) {
+            Write-Output '预检失败：这个 OK 工具的运行环境正在使用。请先结束上一轮。'
+            exit 2
+        }
         $startInfo.FileName = $python
         foreach ($arg in @('-I', (Join-Path $PSScriptRoot 'Run-Ok.py'), $appDirectory)) {
             $startInfo.ArgumentList.Add($arg)

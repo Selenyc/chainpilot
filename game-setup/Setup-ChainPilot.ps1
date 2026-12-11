@@ -71,6 +71,14 @@ function Find-Entry([string] $Directory, $Package, [int] $Depth = 0) {
         $path = Join-Path $Directory $exe
         if (Test-Path -LiteralPath $path -PathType Leaf) { return [IO.Path]::GetFullPath($path) }
     }
+    if ($Package.okApp) {
+        $embedded = Join-Path $Directory "data/apps/$($Package.okApp)"
+        $python = Join-Path $embedded 'python/python.exe'
+        if ((Test-Path -LiteralPath $python -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $embedded 'working/main.py') -PathType Leaf)) {
+            return [IO.Path]::GetFullPath($python)
+        }
+    }
     if ($Depth -gt 0) {
         foreach ($dir in Get-ChildItem -LiteralPath $Directory -Directory -ErrorAction SilentlyContinue) {
             if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
@@ -144,7 +152,7 @@ function Install-Portable($Package, [string] $Url, [string] $Hash, [string] $Ass
         [IO.Directory]::Move($contents, $Destination)
         return (Join-Path $Destination $relative)
     } finally {
-        [IO.Directory]::Delete($stage, $true)
+        Remove-Item -LiteralPath $stage -Recurse -Force
     }
 }
 
@@ -159,6 +167,10 @@ function Find-ExistingStep($Config, [string] $Id, $Package) {
 }
 
 function New-GameStep([string] $Id, $Package, [string] $Executable, [string] $Runner) {
+    $directory = [IO.Path]::GetDirectoryName($Executable)
+    if ($Package.okApp -and [IO.Path]::GetFileName($Executable) -eq 'python.exe') {
+        $directory = [IO.Path]::GetFullPath((Join-Path $directory '../../../..'))
+    }
     return [ordered]@{
         id = "game-$Id"
         name = $Package.name
@@ -166,7 +178,7 @@ function New-GameStep([string] $Id, $Package, [string] $Executable, [string] $Ru
         command = (Join-Path $PSHOME 'pwsh.exe')
         args = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $Runner, '-Game', $Id,
             '-Executable', $Executable)
-        working_dir = [IO.Path]::GetDirectoryName($Executable)
+        working_dir = $directory
         timeout_minutes = $Package.timeout
         retry_count = 0
         retry_delay_secs = 5

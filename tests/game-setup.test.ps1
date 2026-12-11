@@ -72,11 +72,21 @@ try {
     Write-Output 'PASS preview, selected subset, existing manual task, backup, schedule, and idempotence'
 
     $fresh = Join-Path $fixture 'fresh config'
+    # Some complete OK archives ship the embedded app without the generic launcher.
+    [IO.File]::Delete((Join-Path $paths.ww 'ok-ww.exe'))
+    $python = Join-Path $paths.ww 'data/apps/ok-ww/python/python.exe'
+    $entry = Join-Path $paths.ww 'data/apps/ok-ww/working/main.py'
+    foreach ($file in @($python, $entry)) {
+        [IO.Directory]::CreateDirectory((Split-Path $file)) | Out-Null
+        [IO.File]::WriteAllText($file, 'fixture entry')
+    }
     $all = & $setup -Games ($gameIds -join ',') -PathsFile $pathsFile -ConfigDirectory $fresh -InstallDirectory $installedDir -Apply |
         ConvertFrom-Json
     $steps = (Get-Content -Raw -LiteralPath $all.config_path | ConvertFrom-Json).steps
     Assert-That (($steps.id -join ',') -eq (($gameIds | ForEach-Object { "game-$_" }) -join ',')) 'Fresh config missed a game.'
     Assert-That (@($steps | Where-Object enabled).Count -eq 0) 'Fresh steps must all be disabled.'
+    $wwStep = $steps | Where-Object id -eq 'game-ww'
+    Assert-That ($wwStep.working_dir -eq $paths.ww -and $wwStep.args[-1] -eq [IO.Path]::GetFullPath($python)) 'Embedded OK entry or working directory is wrong.'
     Write-Output 'PASS fresh config contains all six disabled steps'
 
     $fixtureScripts = Join-Path $fixture 'scripts'
@@ -88,6 +98,7 @@ try {
     Compress-Archive -LiteralPath (Join-Path $paths.genshin 'BetterGI.exe') -DestinationPath $fixtureArchivePath
     function Invoke-WebRequest($Uri, $OutFile, $TimeoutSec, $MaximumRedirection) {
         Copy-Item -LiteralPath $fixtureArchivePath -Destination $OutFile
+        (Get-Item -LiteralPath $OutFile).IsReadOnly = $true
     }
     # The same download/install path handles both the good archive and the wrong digest.
     $packages.genshin.prefixes = @('ChainPilot-No-Such-Tool-Fixture')
