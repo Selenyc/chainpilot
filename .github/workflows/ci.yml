@@ -30,6 +30,8 @@ jobs:
         run: npm ci
       - name: Test frontend
         run: npm test
+      - name: Test game setup
+        run: pwsh -NoLogo -NoProfile -NonInteractive -File tests/game-setup.test.ps1
       - name: Build frontend
         run: npm run build
       - name: Test Rust backend

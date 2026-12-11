@@ -19,6 +19,14 @@ Get-Content .\SHA256SUMS.txt
 
 解压后双击 `chainpilot.exe`。需要 Windows 10 或 11 x64，以及 Microsoft Edge WebView2 Evergreen Runtime。未签名的版本可能触发 SmartScreen。先核对下载来源和 SHA-256，再决定是否继续运行。
 
+## 交给 Agent 配置游戏日常
+
+把仓库链接发给能操作这台 Windows 电脑的 Agent，可以直接复制下面这段话。
+
+> 按仓库里的 Agent 配置指南，帮我配置 ChainPilot。我想跑原神、星铁和鸣潮，先用已有脚本工具，缺的从上游下载。配好后逐个试跑，并告诉我哪些还需要手动登录。
+
+支持原神、绝区零、崩坏：星穹铁道、鸣潮、异环和崩坏3。Agent 会按你选的游戏配置，新任务先停用，可以单独试跑。 [Agent 配置指南](AGENTS.md)
+
 ## 首次配置
 
 1. 在「任务链」里点「新增步骤」或「从模板新增」。填写程序的绝对路径，或 PATH 中的程序名。运行 PowerShell 脚本时，执行程序可填 `powershell.exe`，参数填 `["-NoProfile","-File","C:\\Scripts\\task.ps1"]`。

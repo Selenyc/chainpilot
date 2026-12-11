@@ -19,6 +19,14 @@ Get-Content .\SHA256SUMS.txt
 
 Extract the archive and double-click `chainpilot.exe`. ChainPilot requires Windows 10 or 11 x64 and the Microsoft Edge WebView2 Evergreen Runtime. Unsigned builds may show a SmartScreen prompt. Verify the download source and SHA-256 before deciding whether to allow the launch.
 
+## Configure game dailies with an agent
+
+Give this repository link and a request like the one below to an agent that can run commands on the target Windows PC.
+
+> Follow the ChainPilot agent setup guide. Set up Genshin Impact, Honkai: Star Rail, and Wuthering Waves. Reuse installed tools, download anything missing, and tell me which games still need a manual sign-in.
+
+The setup also covers Zenless Zone Zero, Neverness to Everness, and Honkai Impact 3rd. New steps are disabled initially and can be tested individually. [Agent setup guide (Simplified Chinese)](AGENTS.md)
+
 ## First run
 
 1. Open **任务链** and select **新增步骤** or **从模板新增**. Use an executable name from PATH or its full path. For PowerShell scripts, enter `powershell.exe` and pass `["-NoProfile","-File","C:\\Scripts\\task.ps1"]` as the JSON argument array.

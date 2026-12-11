@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "packages": {
+    "chainpilot": {
+      "name": "ChainPilot",
+      "upstream": "Selenyc/chainpilot",
+      "tag": "v1.1.0",
+      "asset": "chainpilot-v1.1.0-windows-x64-portable.zip",
+      "sha256": "f8f24b7a329215bf564e9188fe392e6897d49cf8096565652cc9749147c73c3d",
+      "executables": [
+        "chainpilot.exe"
+      ],
+      "prefixes": [
+        "ChainPilot"
+      ]
+    },
+    "genshin": {
+      "name": "原神",
+      "upstream": "babalae/better-genshin-impact",
+      "tag": "0.68.0",
+      "asset": "BetterGI_v0.68.0.7z",
+      "sha256": "a16f31991c4bddb5a4af299303c29d51a5250dfaf0b96d5b9d9198c799c190ef",
+      "executables": [
+        "BetterGI.exe"
+      ],
+      "prefixes": [
+        "BetterGI",
+        "BetterGenshinImpact"
+      ],
+      "timeout": 120,
+      "args": [
+        "startOneDragon"
+      ],
+      "logs": [
+        "log/better-genshin-impact*.log"
+      ],
+      "start": "一条龙任务执行",
+      "done": "一条龙和配置组任务结束",
+      "failure": "自动地脉花执行失败|自动秘境.*(?:执行失败|未完成)",
+      "recommendation": "使用 BetterGI 当前的一条龙配置。先设领取奖励等基础日常，按队伍能力另选刷本；试跑前检查游戏路径与完成后退出工具的设置。"
+    },
+    "zzz": {
+      "name": "绝区零",
+      "upstream": "OneDragon-Anything/ZenlessZoneZero-OneDragon",
+      "tag": "v2.6.2",
+      "asset": "ZenlessZoneZero-OneDragon-v2.6.2-WithRuntime-Full.zip",
+      "sha256": "6ae41b9bc1f8ff49e94ae6930d7c7be4b648339b2b62f70e8482ebbe7145383b",
+      "executables": [
+        "OneDragon-RuntimeLauncher.exe",
+        "OneDragon-Launcher.exe"
+      ],
+      "prefixes": [
+        "ZZZ-OD",
+        "ZenlessZoneZero-OneDragon"
+      ],
+      "timeout": 90,
+      "args": [
+        "-o",
+        "-c"
+      ],
+      "logs": [
+        ".log/log.txt"
+      ],
+      "start": "指令\\[\\s*一条龙\\s*\\]",
+      "done": "指令\\[\\s*一条龙\\s*\\]\\s*执行成功.*全部结束",
+      "failure": "指令\\[\\s*一条龙\\s*\\]\\s*执行失败|应用[^\\r\\n]{0,80}运行失败",
+      "recommendation": "使用当前账号实例的一条龙任务组。先选咖啡和日常领取，确认游戏路径；体力关卡、队伍和周常在上游按需设置。"
+    },
+    "hsr": {
+      "name": "崩坏：星穹铁道",
+      "upstream": "moesnow/March7thAssistant",
+      "tag": "v2026.12.10",
+      "asset": "March7thAssistant_full.zip",
+      "sha256": "ceb91ade59e279b287ecdc324276554b48826b8c1fb62ce408dbe30cd32e1257",
+      "executables": [
+        "m7a.exe"
+      ],
+      "prefixes": [
+        "March7thAssistant",
+        "March7th",
+        "M7A"
+      ],
+      "timeout": 90,
+      "args": [
+        "daily",
+        "--after-finish",
+        "None"
+      ],
+      "logs": [],
+      "start": null,
+      "done": null,
+      "failure": null,
+      "recommendation": "默认跑三月七的每日实训（含领奖），本次结束动作设为无。首次检查 m7a.exe --status 中游戏路径、首次使用状态及 UAC；由用户处理必要的上游首次确认。"
+    },
+    "ww": {
+      "name": "鸣潮",
+      "upstream": "ok-oldking/ok-wuthering-waves",
+      "tag": "v3.8.26",
+      "asset": "ok-ww-win32-China-full-v3.8.26.zip",
+      "sha256": "d2471a18f2104873b4bfcfb20ed8be851c5eed7a8600e441ed88fb77a05543b8",
+      "executables": [
+        "ok-ww.exe"
+      ],
+      "prefixes": [
+        "ok-ww"
+      ],
+      "timeout": 90,
+      "args": [
+        "-t",
+        "DailyTask",
+        "-e"
+      ],
+      "logs": [
+        "data/apps/ok-ww/working/logs/ok-script.log",
+        "logs/ok-script.log"
+      ],
+      "start": null,
+      "done": "Successfully Executed Task",
+      "failure": "Failed to Execute Task|失败\\s*[1-9]\\d*\\s*项",
+      "recommendation": "使用 OK 鸣潮的 DailyTask。先在上游确认游戏路径和日常选项，刷声骸等长任务可按需另开。已有国际版优先复用，缺少工具时可选 Global。",
+      "global": {
+        "asset": "ok-ww-win32-Global-full-v3.8.26.zip",
+        "sha256": "d1fbce42c649353995bda31e87c05af0c908854928efabff9e2ffc6512574e55"
+      },
+      "okApp": "ok-ww"
+    },
+    "nte": {
+      "name": "异环",
+      "upstream": "BnanZ0/ok-nte",
+      "tag": "v1.5.20",
+      "asset": "ok-nte-win-x86_64-v1.5.20-body.zip",
+      "sha256": "481c77b3a5f3c6aa638fba88bce6596dcba3a87e10e2d76bb5d75741fccbefaa",
+      "executables": [
+        "ok-nte.exe"
+      ],
+      "prefixes": [
+        "ok-nte"
+      ],
+      "timeout": 90,
+      "args": [
+        "-t",
+        "DailyRoutineTask",
+        "-e"
+      ],
+      "logs": [
+        "data/apps/ok-nte/working/logs/ok-script.log",
+        "logs/ok-script.log"
+      ],
+      "start": null,
+      "done": "Successfully Executed Task",
+      "failure": "Failed to Execute Task|失败\\s*[1-9]\\d*\\s*项",
+      "recommendation": "使用 OK 异环的 DailyRoutineTask。首次确认游戏路径和每日计划，定时建议使用本服刷新之后的时间；使用上游带运行依赖的本体便携包。",
+      "okApp": "ok-nte"
+    },
+    "hi3": {
+      "name": "崩坏3",
+      "upstream": "miaojiuqing/MAA_bbb",
+      "tag": "v1.13.24",
+      "asset": "Maa_bbb-win-x86_64-v1.13.24.zip",
+      "sha256": "e93e83f93c810851498dfce49a837c51ded0018ffc3f0cc1e83f9332e3206dca",
+      "executables": [
+        "mab.exe"
+      ],
+      "prefixes": [
+        "Maa_bbb",
+        "mab"
+      ],
+      "timeout": 60,
+      "args": [],
+      "logs": [
+        "debug/gui.log"
+      ],
+      "start": "(?s)WHEN_FLOW_STARTED.*WHEN_TASK_SUCCESS",
+      "done": "WHEN_POST_TASK",
+      "failure": "WHEN_TASK_FAILED|WHEN_FLOW_FAILED",
+      "recommendation": "在 MAA_bbb 选好游戏本体和基础日常（可先选一键减负与领取），开启启动后运行、任务结束后退出工具。"
+    }
+  }
+}
