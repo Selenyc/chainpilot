@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { groupSteps, indexMatrix, localDateKey, logSource, newStep, reorderStep, summarizeToday } from '../src/model.ts'
+import { groupSteps, indexMatrix, beijingDateKey, logSource, newStep, reorderStep, summarizeToday } from '../src/model.ts'
 
 test('builds four independent task templates without preset process cleanup', () => {
   const launcher = newStep('launcher-1', 'launcher')
@@ -49,11 +49,11 @@ test('reorders against the chosen drop edge without changing the other steps', (
 })
 
 const runAt = (hour, steps, day = 10) => ({
-  id: `run-${day}-${hour}`, started_at: new Date(2026, 11, day, hour).toISOString(), steps,
+  id: `run-${day}-${hour}`, started_at: new Date(Date.UTC(2026, 11, day, hour - 8)).toISOString(), steps,
 })
 const result = (id, status, detail = {}) => ({ id, status, duration_ms: 250, exit_code: null, ...detail })
 
-test('summarizes the latest local-day results and resumes the first enabled incomplete step', () => {
+test('summarizes the latest Beijing-day results and resumes the first enabled incomplete step', () => {
   const steps = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(id => ({ ...newStep(id), enabled: id !== 'b' }))
   const previousDay = runAt(23, [result('f', 'succeeded')], 9)
   const failed = runAt(7, [result('a', 'failed'), result('b', 'succeeded')])
@@ -70,11 +70,12 @@ test('summarizes the latest local-day results and resumes the first enabled inco
   assert.equal(rows[5].last.date, '2026-12-09')
   assert.equal(rows[5].today, undefined)
   assert.equal(summarizeToday(steps.slice(0, 2), [latest], '2026-12-10', null).resumeId, null)
-  assert.equal(localDateKey(new Date(2026, 0, 3, 23)), '2026-01-03')
+  assert.equal(beijingDateKey(new Date('2026-01-03T15:59:59Z')), '2026-01-03')
+  assert.equal(beijingDateKey(new Date('2026-01-03T16:00:00Z')), '2026-01-04')
 })
 
 test('indexes fourteen dates independently by step ID and retains empty and archived cells', () => {
-  const dates = Array.from({ length: 14 }, (_, index) => localDateKey(new Date(2026, 11, index + 1)))
+  const dates = Array.from({ length: 14 }, (_, index) => beijingDateKey(new Date(2026, 11, index + 1)))
   const cells = ['active', 'archived:1'].flatMap(step_id => dates.map((date, index) => ({
     step_id, date, status: index === 2 ? 'succeeded' : null,
     duration_ms: index === 2 ? 8 : null, run_id: null, log_path: null, screenshot_path: null, error: null,

@@ -1,6 +1,6 @@
 use crate::{config::Result, env_guard};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::{Days, Local, NaiveDate};
+use chrono::{Days, NaiveDate};
 use std::{
     collections::VecDeque,
     ffi::OsString,
@@ -159,7 +159,7 @@ fn is_reparse_point(path: &Path) -> io::Result<bool> {
 }
 
 pub fn save_screenshot(root: &Path, run_id: &str, step_id: &str, index: usize) -> Result<PathBuf> {
-    let today = Local::now().date_naive();
+    let today = crate::scheduler::beijing_now().date_naive();
     fs::create_dir_all(root).map_err(|err| err.to_string())?;
     if is_reparse_point(root).map_err(|err| err.to_string())? {
         return Err("截图目录不能是链接".into());

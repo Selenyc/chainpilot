@@ -534,3 +534,32 @@ code, pre, .code-field { font-family: var(--mono); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Initial setup and authorization */
+.guide-entry { display: flex; width: 100%; padding: 14px 18px; margin-bottom: 14px; text-align: left; gap: 12px; }
+.guide-entry b { margin-left: auto; }
+.guide-entry svg, .guide-entry b { color: var(--accent-ink); }
+.guide-entry span, .guide-card p, .guide-card footer, .guide-card small { color: var(--muted); font-weight: 400; }
+.setup-guide { display: grid; gap: 16px; max-width: 1050px; }
+.guide-card { padding: 18px 21px; }
+.guide-card > header, .guide-card > footer, .guide-row, .guide-schedule {
+  display: flex; justify-content: space-between; align-items: center; gap: 15px;
+}
+.guide-card > header { margin-bottom: 10px; }
+.guide-card > header button, .guide-schedule button { flex-shrink: 0; }
+.guide-card p, .guide-card footer { margin: 5px 0 0; line-height: 1.6; font-size: 13px; }
+.guide-card p[role="alert"] { color: var(--bad); }
+.guide-row, .guide-card > footer { padding-top: 12px; border-top: 1px solid var(--line); }
+.guide-row { padding-bottom: 12px; }
+.guide-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.guide-row .actions { justify-content: flex-end; flex-shrink: 0; }
+.guide-row .tag { margin-inline: 8px 0; vertical-align: middle; }
+.guide-row .guide-good { color: var(--good); background: var(--good-fill); }
+.guide-summary summary { cursor: pointer; font-size: 12px; margin-top: 4px; color: var(--accent-ink); }
+.guide-summary code, .setup-guide .dialog-content code { display: block; padding-top: 3px; font-size: 12px; overflow-wrap: anywhere; }
+.guide-schedule { background: var(--surface); padding: 14px 16px; border-radius: 8px; }
+.guide-schedule strong { display: block; margin-top: 5px; font-size: 16px; font-variant-numeric: tabular-nums; }
+@media (max-width: 1000px) {
+  .guide-row { flex-wrap: wrap; gap: 8px; }
+  .guide-entry span { display: none; }
+}

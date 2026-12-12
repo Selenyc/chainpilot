@@ -6,13 +6,14 @@ mod env_guard;
 mod history;
 mod job_runner;
 mod scheduler;
+mod setup;
 mod system_ops;
 
 use config::{Config, NotificationConfig, Paths, Result};
 use engine::{Engine, Event, Snapshot, Trigger};
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc,
     },
     thread,
@@ -285,12 +286,41 @@ async fn get_wake_task_status() -> Result<system_ops::WakeTaskStatus> {
 async fn register_wake_task(
     time: String,
     days_of_week: Vec<u8>,
+    replace_existing: bool,
+    engine: State<'_, Arc<Engine>>,
 ) -> Result<system_ops::WakeTaskStatus> {
-    blocking(move || system_ops::register_wake_task(&time, &days_of_week)).await
+    let config = engine.snapshot().config;
+    if config
+        .steps
+        .iter()
+        .any(|s| s.enabled && setup::interactive(s))
+    {
+        return Err("请先停用需要现场授权的步骤".into());
+    }
+    if setup::missing(&config, &engine.paths.config_dir)
+        .iter()
+        .any(|n| config.steps[n - 1].enabled)
+    {
+        return Err("已启用的步骤中有失效路径，请先修复或停用".into());
+    }
+    if !config.schedule.enabled
+        || time != config.schedule.time_hhmm
+        || days_of_week != config.schedule.weekdays
+        || !config.steps.iter().any(|s| s.enabled)
+    {
+        return Err("请先启用至少一个步骤，保存定时和星期后再授权".into());
+    }
+    if std::env::var_os("CHAINPILOT_CONFIG_DIR").is_some() || !system_ops::is_standard_process() {
+        return Err("请从普通权限的默认用户配置申请唤醒".into());
+    }
+    blocking(move || system_ops::register_wake_task(&time, &days_of_week, replace_existing)).await
 }
 
 #[tauri::command]
 async fn remove_wake_task() -> Result<system_ops::WakeTaskStatus> {
+    if std::env::var_os("CHAINPILOT_CONFIG_DIR").is_some() || !system_ops::is_standard_process() {
+        return Err("请从普通权限的默认用户配置移除唤醒".into());
+    }
     blocking(system_ops::remove_wake_task).await
 }
 
@@ -328,51 +358,86 @@ async fn test_notification(config: NotificationConfig, app: AppHandle) -> Result
     webhook
 }
 
+#[tauri::command]
+fn launch_guide() -> bool {
+    std::env::args_os().skip(1).any(|a| a == "--guide")
+}
+
+#[tauri::command]
+async fn open_setup_location(
+    engine: State<'_, Arc<Engine>>,
+    id: String,
+    website: bool,
+) -> Result<()> {
+    let config = engine.snapshot().config;
+    blocking(move || setup::open_location(&config, &id, website)).await
+}
+
+#[tauri::command]
+async fn setup_guide(engine: State<'_, Arc<Engine>>) -> Result<serde_json::Value> {
+    let config = engine.snapshot().config;
+    let dir = engine.paths.config_dir.clone();
+    let logs = engine.paths.log_dir.clone();
+    blocking(move || {
+        Ok(serde_json::json!({
+            "items": setup::guide(&config)?,
+            "diagnostics": setup::diagnostics::last(&dir, &logs, &config)
+        }))
+    })
+    .await
+}
+
 pub fn run() {
-    let cold_scheduled = std::env::args_os()
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--setup") {
+        std::process::exit(setup::cli(&args));
+    }
+    // Older definitions used --run-scheduled. A wake request never bypasses
+    // the saved run minute, weekdays or the user's enabled switch.
+    let auto_wake = std::env::args_os()
         .skip(1)
-        .any(|arg| arg == "--run-scheduled");
+        .any(|arg| arg == "--auto-wake" || arg == "--run-scheduled");
     let allow_scheduling = system_ops::is_standard_process();
-    if cold_scheduled && !allow_scheduling {
-        // Old task definitions may still request elevation. Never run their schedules.
+    if auto_wake && !allow_scheduling {
         return;
     }
-    let scheduled = Arc::new(AtomicBool::new(cold_scheduled));
-    let forwarded = scheduled.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(move |app, args, _| {
-            if args.iter().skip(1).any(|arg| arg == "--run-scheduled") {
-                if allow_scheduling {
-                    forwarded.store(true, Ordering::Release);
-                }
-            } else if !args.iter().any(|arg| arg == "--minimized") {
+            if !args.iter().skip(1).any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--auto-wake" | "--run-scheduled" | "--minimized"
+                )
+            }) {
                 show(app);
+                if args.iter().skip(1).any(|a| a == "--guide") {
+                    let _ = app.emit("chainpilot:guide", ());
+                }
             }
         }))
         .setup(move |app| {
             let handle = app.handle().clone();
             let generation = Arc::new(AtomicU64::new(0));
             app.manage(generation.clone());
-            let engine = Engine::new(
-                Paths::discover().map_err(std::io::Error::other)?,
-                move |event| match event {
-                    Event::Changed => {
-                        let _ = handle.emit("chainpilot:changed", ());
-                    }
-                    Event::Log(line) => {
-                        let _ = handle.emit("chainpilot:log", line);
-                    }
-                    Event::Desktop(message) => {
-                        let app = handle.clone();
-                        let generation = generation.clone();
-                        let _ = handle.run_on_main_thread(move || {
-                            if let Err(error) = send_desktop(&app, &message, &generation) {
-                                let _ = app.emit("chainpilot:error", error);
-                            }
-                        });
-                    }
-                },
-            )
+            let paths = Paths::discover().map_err(std::io::Error::other)?;
+            app.manage(setup::lock(&paths.config_dir).map_err(std::io::Error::other)?);
+            let engine = Engine::new(paths, move |event| match event {
+                Event::Changed => {
+                    let _ = handle.emit("chainpilot:changed", ());
+                }
+                Event::Log(line) => {
+                    let _ = handle.emit("chainpilot:log", line);
+                }
+                Event::Desktop(message) => {
+                    let app = handle.clone();
+                    let generation = generation.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        if let Err(error) = send_desktop(&app, &message, &generation) {
+                            let _ = app.emit("chainpilot:error", error);
+                        }
+                    });
+                }
+            })
             .map_err(std::io::Error::other)?;
             if let Some(window) = app.get_webview_window("main") {
                 apply_window_theme(&window, &engine.ui_theme()).map_err(std::io::Error::other)?;
@@ -438,18 +503,31 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            let scheduled = scheduled.clone();
             if allow_scheduling {
-                thread::spawn(move || loop {
-                    let now = chrono::Local::now();
-                    if scheduled.swap(false, Ordering::AcqRel) {
-                        engine.wake_scheduled(now);
+                let handle = app.handle().clone();
+                thread::spawn(move || {
+                    let started = std::time::Instant::now();
+                    let mut lifetime = scheduler::WakeLifetime::new(auto_wake);
+                    loop {
+                        let now = crate::scheduler::beijing_now();
+                        let triggered = engine.tick(now);
+                        if lifetime.finished(triggered, started.elapsed()) && !engine.busy() {
+                            if handle
+                                .get_webview_window("main")
+                                .is_some_and(|w| w.is_visible().unwrap_or(true))
+                            {
+                                // A user has taken over the window. Leave it open.
+                                lifetime.keep_open();
+                            } else if engine.quit_if_idle() {
+                                handle.exit(0);
+                                break;
+                            }
+                        }
+                        thread::sleep(Duration::from_secs(2));
                     }
-                    engine.tick(now);
-                    thread::sleep(Duration::from_secs(2));
                 });
             }
-            if !cold_scheduled && !std::env::args_os().any(|arg| arg == "--minimized") {
+            if !auto_wake && !std::env::args_os().any(|arg| arg == "--minimized") {
                 show(app.handle());
             }
             Ok(())
@@ -461,6 +539,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            launch_guide,
+            open_setup_location,
+            setup_guide,
             get_state,
             save_config,
             set_window_theme,

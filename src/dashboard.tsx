@@ -1,11 +1,11 @@
 import { useMemo } from 'react'
-import { duration, groupSteps, localDateKey, statusLabel, summarizeToday } from './model.ts'
+import { duration, groupSteps, beijingDateKey, statusLabel, summarizeToday } from './model.ts'
 import type { MatrixCell, Snapshot, Trigger } from './model.ts'
-import { accentStyle, Badge, dateTime, Empty, Icon, StepAvatar } from './ui.tsx'
+import { accentStyle, Badge, Empty, Icon, StepAvatar } from './ui.tsx'
 
 export type Run = (trigger: Exclude<Trigger, 'schedule'>, stepId?: string) => void
 export type Inspect = (cell: MatrixCell, name: string) => void
-const fullDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })
+const fullDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Shanghai' })
 const metrics = [
   { key: 'success', label: '成功', icon: 'check', tone: 'succeeded' },
   { key: 'failure', label: '失败', icon: 'failure', tone: 'failed', title: '含失败和超时的步骤' },
@@ -19,7 +19,7 @@ export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
   state: Snapshot; now: number; pending: boolean; run: Run; abort: () => void; inspect: Inspect; edit: () => void
 }) {
   const date = new Date(now)
-  const today = localDateKey(date)
+  const today = beijingDateKey(date)
   const { config, latest_step_runs: history, run_progress: progress } = state
   const activeId = progress?.step_id ?? null
   const summary = useMemo(() => summarizeToday(config.steps, history, today, activeId),
@@ -71,8 +71,8 @@ export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
           </div>
           <progress aria-label={state.running ? '当前运行进度' : '今日完成进度'} max={Math.max(1, total)} value={completed} />
         </div>
-        <div className="next-run"><Icon name="clock" /><div><small>下次定时</small>
-          <strong>{state.next_run ? dateTime.format(new Date(state.next_run)) : '未安排'}</strong>
+        <div className="next-run"><Icon name="clock" /><div><small>下次定时（北京时间）</small>
+          <strong>{state.next_run ? new Date(state.next_run).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '未安排'}</strong>
         </div></div>
       </div>
     </section>

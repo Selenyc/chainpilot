@@ -39,6 +39,12 @@ jobs:
         run: node scripts/build-release.mjs
       - name: Build portable ZIP
         run: node -e "const v=require('./package.json').version; process.exitCode=require('child_process').spawnSync(process.execPath,['scripts/pack-release.mjs','--tag','v'+v],{stdio:'inherit'}).status"
+      - name: Verify portable package (PowerShell 7)
+        shell: pwsh
+        run: ./tests/setup.test.ps1
+      - name: Verify portable package (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./tests/setup.test.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-x64-portable

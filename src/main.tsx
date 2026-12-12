@@ -6,9 +6,10 @@ import { Dashboard } from './dashboard.tsx'
 import type { Run } from './dashboard.tsx'
 import { EvidenceDrawer, History } from './history.tsx'
 import { Logs } from './logs.tsx'
-import { actionLabel, localDateKey, mergeLogs } from './model.ts'
+import { actionLabel, beijingDateKey, mergeLogs } from './model.ts'
 import type { Config, LogLine, MatrixCell, Snapshot, Theme } from './model.ts'
 import { Pipeline } from './pipeline.tsx'
+import { Guide } from './guide.tsx'
 import { Settings } from './settings.tsx'
 import { Empty, errorText, Icon, IconButton } from './ui.tsx'
 import './style.css'
@@ -18,6 +19,7 @@ const pages = {
   history: { label: '14 天矩阵', icon: 'matrix' },
   tasks: { label: '任务链', icon: 'chain' },
   logs: { label: '实时日志', icon: 'terminal' },
+  guide: { label: '新手指引', icon: 'target' },
   settings: { label: '环境与设置', icon: 'settings' },
 } as const
 type Page = keyof typeof pages
@@ -81,7 +83,9 @@ function App() {
     let buffer: LogLine[] = []
     const unlisten: (() => void)[] = []
     const register = (stop: () => void) => { if (disposed) stop(); else unlisten.push(stop) }
+    void call('launch_guide').then(open => { if (open && !disposed) setPage('guide') }).catch(report)
     void Promise.allSettled([
+      listen('chainpilot:guide', () => { if (!disposed) setPage('guide') }).then(register),
       listen<LogLine>('chainpilot:log', event => {
         if (disposed) return
         buffer.push(event.payload)
@@ -169,7 +173,7 @@ function App() {
     await refresh()
   })
   const inspect = (cell: MatrixCell, name: string) => setEvidence({ cell, name })
-  const today = localDateKey(new Date(now))
+  const today = beijingDateKey(new Date(now))
   const countdown = state?.countdown
   const activeLabel = countdown ? '收尾倒计时' : state?.stopping ? '正在中止' : state?.running ? '运行中' : state ? '空闲' : '正在连接'
 
@@ -202,6 +206,13 @@ function App() {
       {!state && <Empty icon="bolt" title={message?.kind === 'error' ? '读取状态失败' : '正在读取运行状态…'}>
         {message?.kind === 'error' && <button onClick={() => void refresh().catch(report)}><Icon name="refresh" />重新连接</button>}
       </Empty>}
+      {state && page === 'guide' && <Guide state={state} pending={pending} save={save}
+        run={run} settings={() => setPage('settings')} tasks={() => setPage('tasks')} report={report} />}
+      {state && page === 'today' && (!state.config.steps.length || state.config.steps.some(step => step.id.startsWith('cp.') && !step.enabled)) &&
+        <button className="guide-entry panel" onClick={() => setPage('guide')}>
+          <Icon name="target" /><strong>{state.config.steps.length ? '有待确认的游戏步骤' : '首次使用链航'}</strong>
+          <span>识别游戏与助手，试跑后设置自动启动</span><b>打开新手指引 →</b>
+        </button>}
       {state && page === 'today' && <Dashboard state={state} now={now} pending={pending} run={run} inspect={inspect}
         edit={() => setPage('tasks')} abort={() => perform(() => call('abort_run'))} />}
       {state && page === 'history' && <History today={today} records={state.history} inspect={inspect}

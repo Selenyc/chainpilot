@@ -626,7 +626,7 @@ pub fn capture_png(output: impl Write) -> Result<()> {
     if lines != h {
         return Err("无法读取截图像素".into());
     }
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;
     }

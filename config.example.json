@@ -37,7 +37,7 @@
       "capture_on_failure": true
     }
   ],
-  "schedule": { "enabled": false, "time_hhmm": "05:00", "weekdays": [] },
+  "schedule": { "enabled": false, "time_hhmm": "05:01", "weekdays": [] },
   "post_action": { "action": "none", "countdown_secs": 30 },
   "notification": {
     "desktop_enabled": false,

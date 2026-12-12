@@ -6,14 +6,29 @@
 
 [简体中文](README.zh-CN.md)
 
-ChainPilot runs Windows desktop tasks in order. Build a pipeline from executables and scripts, run it manually or on a local schedule, and review progress from the tray.
+ChainPilot runs Windows desktop tasks in order. Build a pipeline from executables and scripts, run it manually or on a Beijing-time schedule, and review progress from the tray.
+
+## Set up from a GitHub link
+
+Give the following request to an agent with shell and file access on the target Windows PC.
+
+> Follow AGENTS.md at https://github.com/Selenyc/chainpilot to install the latest stable release. Inspect my existing games and assistants first. Explain any downloads and permissions, preserve my pipeline, and open the guide for login, trials and Windows approval. After confirmation, schedule 05:01 Beijing time daily, exit after the run and verify the result.
+
+The [agent guide](AGENTS.md) covers setup, approval, updates and rollback. Run the following in an ordinary 64-bit PowerShell 7 or Windows PowerShell 5.1 session inside the verified portable package or the matching release checkout. The first command inspects only. After approval, the second installs for two selected games.
+
+```powershell
+.\setup.ps1 -Mode Plan -Json
+.\setup.ps1 -Mode Apply -Games starrail,ww -InstallDependencies -InstallTools -OpenGuide
+```
+
+The default destination is `%LOCALAPPDATA%\Programs\ChainPilot`. Only detected games are eligible for assistant installation. New steps start disabled. Use **新手指引** to sign in, try each step and confirm that it runs independently. Entries requiring approval on every launch are limited to trials. Scheduled desktop automation needs a logged-in user and usually an unlocked desktop.
 
 ## Download
 
-When v1.1.0 is available in [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.1.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
+From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.2.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
 
 ```powershell
-Get-FileHash .\chainpilot-v1.1.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.2.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -23,7 +38,7 @@ Extract the archive and double-click `chainpilot.exe`. ChainPilot requires Windo
 
 1. Open **任务链** and select **新增步骤** or **从模板新增**. Use an executable name from PATH or its full path. For PowerShell scripts, enter `powershell.exe` and pass `["-NoProfile","-File","C:\\Scripts\\task.ps1"]` as the JSON argument array.
 2. Select **试跑** to try one step or **一键运行全部** to run all enabled steps in order. **继续未完成** starts at the first enabled step without a successful result today and then runs the remaining enabled steps in order. **从此续跑** starts at the selected position. Use **实时日志** and **历史战报** to inspect individual steps and run history.
-3. In **设置**, configure local schedule, sign-in startup, notifications, and the completion action. Closing the window hides it to the tray. Use **退出** from the tray menu to end the app.
+3. In **设置**, configure the Beijing-time schedule, sign-in startup, notifications, and the completion action. Closing the window hides it to the tray. Use **退出** from the tray menu to end the app.
 
 To try the shipped example, open the configuration directory from Settings, quit ChainPilot, then copy `config.example.json` there as `config.json` after backing up any existing configuration. Start ChainPilot and try the sample step. It prints one line of text.
 
@@ -41,10 +56,31 @@ Use absolute paths for overrides. If the work directory is empty, child commands
 - Each step can run a `cmd.exe` pre-hook, a main executable, and a `cmd.exe` post-hook. The timeout applies independently to each invocation. A pre-hook failure skips the main executable. The post-hook still runs unless the run was aborted. The main executable is the only invocation retried.
 - After an exhausted failure, the chain proceeds to the next enabled step. Normally it waits for processes assigned to the Job Object and stops them on timeout or abort. Enable `detached_children` to continue when the main program exits without waiting for descendants that have detached into the background.
 - Enter an exact `.exe` basename for optional cleanup. Cleanup is limited to your user and session. An unrelated application in the same session can have the same name.
-- The tray scheduler matches the local minute while you are logged in. You can also register the optional Windows wake task in Settings. Windows requests administrator confirmation to register or remove it. The task starts or forwards to ChainPilot in the logged-in account at ordinary privilege. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
+- Schedules use Beijing time (UTC+8). Save the schedule and register the optional Windows wake task in Settings to start silently one minute early. ChainPilot exits after the scheduled chain and countdown finish unless its window is visible. Windows requests administrator confirmation to register or remove it. The task starts or forwards to ChainPilot in the logged-in account at ordinary privilege. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
 - A trigger received while busy waits until the chain and countdown are idle on the same day. A successful worker launch consumes the day's slot. Missed triggers are not backfilled. Re-register any old wake task in Settings to apply the new privilege and instance policy.
 - Failure screenshots are off by default. With both the global and step switches enabled, failed or timed-out steps capture the primary display and write a local PNG beside the default logs directory. The default retention is 14 days. Mute, HDR, and Bluetooth are restored on a best-effort basis. A forced exit or device change can prevent restoration.
 - Completion actions run after a successful chain and a cancellable countdown of 5–3600 seconds. The `sleep` action requests Windows hibernation. Availability depends on Windows power settings. Single-step tests record their results without sending completion notifications or launching completion actions.
+
+## Supported game assistants
+
+ChainPilot can run your own programs and scripts. The optional assistants come from their respective GitHub Releases. The portable ZIP contains neither games nor assistants. Check the upstream licenses, game terms and account risks before use.
+
+| ID | Game | Upstream project | Typical entry point |
+| --- | --- | --- | --- |
+| `zzz` | Zenless Zone Zero | [OneDragon](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon) | `OneDragon-RuntimeLauncher.exe --onedragon --close-game` |
+| `genshin` | Genshin Impact | [BetterGI](https://github.com/babalae/better-genshin-impact) | `BetterGI.exe startOneDragon` |
+| `starrail` | Honkai: Star Rail | [March7thAssistant](https://github.com/moesnow/March7thAssistant) | `m7a.exe main --after-finish None` |
+| `ww` | Wuthering Waves | [ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) | `python.exe main.py -t DailyTask -e` |
+| `nte` | Neverness to Everness | [ok-nte](https://github.com/BnanZ0/ok-nte) | `ok-nte.exe -t DailyRoutineTask -e` |
+| `bh3` | Honkai Impact 3rd | [Maa_bbb](https://github.com/miaojiuqing/Maa_bbb) | `mab.exe --direct-run` |
+
+See the [catalog](setup/catalog.json) for pinned versions, checksums, working directories and alternate entry points. Wuthering Waves and some NTE builds use the Python runtime included by the assistant. On a fresh installation, OneDragon and BetterGI get an initial game path if no configuration exists. Finish each assistant’s setup and select an account, tasks and exit behavior.
+
+OneDragon, BetterGI and the native `ok-nte.exe` entry require a person to approve each launch. These templates are limited to single-step trials. Approve the specific program in Windows and close it manually if needed. A timeout or abort stops waiting for an elevated process. March7thAssistant and a cold start of Wuthering Waves can also prompt for approval. Test with the game closed and keep prompting entries disabled. A successful exit code does not verify in-game rewards.
+
+Custom pipelines can put preparation and updates first, then run each game and restore the environment. Test each part independently. Avoid duplicating device changes or cleaning up unrelated processes by name. Existing custom steps are kept by default. No other repository is required.
+
+For on-demand maintenance, quit the tray app and run `.\setup.ps1 -Mode CheckUpdates` in the installation directory. Use `-Mode Update -Games ww` for a side-by-side update of a selected managed assistant or `-Mode Repair` to fix stale paths. Review changed steps before re-enabling them.
 
 ## Webhook
 
@@ -76,7 +112,8 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.1.0
+node scripts/pack-release.mjs --tag v1.2.0
+.\tests\setup.test.ps1
 ```
 
 The build script runs `cargo build --release --locked --features custom-protocol` with Rust path remapping. Packaging checks the manifest and lockfile versions, the x64 executable format, and build-machine strings. It writes the portable ZIP and checksum file to `dist-release`. The release workflow verifies the tag, build commit, and checksum before creating a draft. [Release workflow](.github/workflows/release.yml)

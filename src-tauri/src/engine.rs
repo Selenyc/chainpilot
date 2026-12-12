@@ -7,7 +7,7 @@ use crate::{
     scheduler,
     system_ops::{self, Notification},
 };
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
@@ -113,7 +113,7 @@ pub struct Snapshot {
     pub stopping: bool,
     pub current_step: Option<String>,
     pub countdown: Option<Countdown>,
-    pub next_run: Option<DateTime<Local>>,
+    pub next_run: Option<DateTime<chrono::FixedOffset>>,
     pub history: Vec<RunRecord>,
     pub latest_step_runs: Vec<LatestStepRun>,
     pub logs: Vec<LogLine>,
@@ -234,7 +234,7 @@ impl Engine {
         }
         let mut history: Vec<RunRecord> =
             load_json(&paths.config_dir.join("history.json"), |_| Ok(()))?;
-        let today = Local::now().date_naive();
+        let today = crate::scheduler::beijing_now().date_naive();
         history::keep_history(&mut history, today);
         let cleanup = artifacts::prune_screenshots(
             &paths.screenshot_dir,
@@ -279,7 +279,11 @@ impl Engine {
                 .is_some_and(|a| a.cancel.load(Ordering::Acquire)),
             current_step: state.active.as_ref().and_then(|a| a.current_step.clone()),
             countdown: state.post.as_ref().map(|p| p.details.clone()),
-            next_run: scheduler::next(&state.config.schedule, Local::now(), state.consumed),
+            next_run: scheduler::next(
+                &state.config.schedule,
+                crate::scheduler::beijing_now(),
+                state.consumed,
+            ),
             history: state.history.iter().take(SNAPSHOT_RUNS).cloned().collect(),
             latest_step_runs: latest_step_runs(&state.config.steps, &state.history),
             logs: state.logs.iter().cloned().collect(),
@@ -293,13 +297,23 @@ impl Engine {
             &state.config.steps,
             &state.history,
             &self.paths.log_dir,
-            Local::now().date_naive(),
+            crate::scheduler::beijing_now().date_naive(),
             days,
         )
     }
 
     pub fn save(&self, config: Config) -> Result<()> {
         config.validate()?;
+        if let Some(step) = config
+            .steps
+            .iter()
+            .find(|step| step.enabled && crate::setup::interactive(step))
+        {
+            return Err(format!(
+                "「{}」需要现场授权，仅支持单步试跑。要加入定时链，请改用已验证的普通权限入口。",
+                step.name
+            ));
+        }
         system_ops::validate_webhook(&config.notification)?;
         let mut state = self.state.lock().unwrap();
         let previous = system_ops::autostart_enabled()?;
@@ -314,6 +328,12 @@ impl Engine {
                     .map_err(|rollback| format!("{error}；自启恢复失败：{rollback}"))?;
             }
             return Err(error);
+        }
+        if state.config.schedule.enabled != config.schedule.enabled
+            || state.config.schedule.time_hhmm != config.schedule.time_hhmm
+            || state.config.schedule.weekdays != config.schedule.weekdays
+        {
+            state.pending_schedule = None;
         }
         state.config = config;
         drop(state);
@@ -432,6 +452,12 @@ impl Engine {
         if steps.is_empty() {
             return Err("没有可运行的已启用步骤".into());
         }
+        if steps.iter().any(|s| {
+            crate::setup::interactive(s)
+                && (trigger != Trigger::Single || !crate::setup::trial_allowed(s))
+        }) {
+            return Err("需要现场授权的入口仅可按原始设置单步试跑，请先核对任务链".into());
+        }
         let started_at = Utc::now();
         let id = format!(
             "{}-{}",
@@ -507,28 +533,29 @@ impl Engine {
         state.active.is_some() || state.post.is_some()
     }
 
-    pub fn tick(self: &Arc<Self>, now: DateTime<Local>) {
-        self.try_scheduled(now, false);
+    pub fn quit_if_idle(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.active.is_some() || state.post.is_some() || state.pending_schedule.is_some() {
+            return false;
+        }
+        state.quitting = true;
+        true
     }
 
-    pub fn wake_scheduled(self: &Arc<Self>, now: DateTime<Local>) {
-        self.try_scheduled(now, true);
-    }
-
-    fn try_scheduled(self: &Arc<Self>, now: DateTime<Local>, wake: bool) {
+    pub fn tick(self: &Arc<Self>, now: DateTime<chrono::FixedOffset>) -> bool {
         let mut state = self.state.lock().unwrap();
         let date = Some(now.date_naive());
         if state.pending_schedule != date {
             state.pending_schedule = None;
         }
         if state.quitting || state.consumed == date {
-            return;
+            return false;
         }
-        if wake || scheduler::due(&state.config.schedule, now, state.consumed) {
+        if scheduler::due(&state.config.schedule, now, state.consumed) {
             state.pending_schedule = date;
         }
         if state.pending_schedule != date || state.active.is_some() || state.post.is_some() {
-            return;
+            return false;
         }
         state.pending_schedule = None;
         let started = self
@@ -548,10 +575,12 @@ impl Engine {
                         &format!("任务已启动，无法保存定时记录：{error}"),
                     );
                 }
+                true
             }
             Err(error) => {
                 drop(state);
                 self.log(None, "warning", None, &format!("未能启动定时任务：{error}"));
+                false
             }
         }
     }
@@ -602,7 +631,7 @@ impl Engine {
                     let capture = || {
                         if let Err(error) = artifacts::prune_screenshots(
                             &self.paths.screenshot_dir,
-                            Local::now().date_naive(),
+                            crate::scheduler::beijing_now().date_naive(),
                             config.environment.screenshot_retention_days,
                         ) {
                             log("warning", &format!("清理过期截图失败：{error}"));
@@ -613,6 +642,7 @@ impl Engine {
                     results.push(
                         self.run_step(
                             step,
+                            trigger == Trigger::Single,
                             &cancel,
                             &file,
                             &path,
@@ -661,7 +691,10 @@ impl Engine {
                 error: run_error,
             };
             state.history.insert(0, record.clone());
-            history::keep_history(&mut state.history, Local::now().date_naive());
+            history::keep_history(
+                &mut state.history,
+                crate::scheduler::beijing_now().date_naive(),
+            );
             let written = write_json(&self.paths.config_dir.join("history.json"), &state.history);
             // Reserve the countdown before releasing the active slot.
             let pending = if written.is_ok()
@@ -806,6 +839,7 @@ impl Engine {
     fn run_step(
         &self,
         step: &StepConfig,
+        single: bool,
         cancel: &AtomicBool,
         file: &Mutex<File>,
         path: &Path,
@@ -842,14 +876,24 @@ impl Engine {
         };
         let execute = |invocation, phase: &str, label: &str, capture_failure: bool| {
             log("info", &format!("执行{label}命令"));
-            let mut outcome = match job_runner::run(
-                invocation,
-                cwd,
-                timeout,
-                step.detached_children,
-                cancel,
-                log,
-            ) {
+            let result = if phase == "main" && crate::setup::interactive(step) {
+                if single && crate::setup::trial_allowed(step) {
+                    log("info","正在请求本次 Windows 授权。中止或超时只会停止等待，需手动关闭已提权的助手。");
+                    system_ops::interactive_trial(step, timeout, cancel)
+                } else {
+                    Err(std::io::Error::other("此助手需要现场授权。请从新手指引单步试跑，设置独立的无人值守入口前不要启用。"))
+                }
+            } else {
+                job_runner::run(
+                    invocation,
+                    cwd,
+                    timeout,
+                    step.detached_children,
+                    cancel,
+                    log,
+                )
+            };
+            let mut outcome = match result {
                 Ok(Outcome::Exit(0)) => PhaseOutcome::new(Status::Succeeded, Some(0), phase),
                 Ok(Outcome::Exit(code)) => PhaseOutcome::new(Status::Failed, Some(code), phase),
                 Ok(Outcome::Timeout) => PhaseOutcome::new(Status::TimedOut, None, phase),
@@ -1005,6 +1049,7 @@ mod tests {
             icon: "terminal".into(),
             capture_on_failure: true,
             avatar_path: None,
+            setup_game: None,
         }
     }
 
@@ -1191,7 +1236,7 @@ mod tests {
     #[test]
     fn persists_scheduled_slot_and_does_not_trigger_twice() {
         let (dir, engine) = engine();
-        let now = Local::now();
+        let now = crate::scheduler::beijing_now();
         {
             let mut state = engine.state.lock().unwrap();
             state.config.steps = vec![step("scheduled", "exit /b 0")];
@@ -1200,8 +1245,7 @@ mod tests {
         }
         engine.tick(now);
         wait(&engine, || !engine.busy());
-        engine.wake_scheduled(now);
-        engine.tick(now);
+        assert!(!engine.tick(now));
         assert!(!engine.busy());
         assert_eq!(engine.snapshot().history.len(), 1);
         assert_eq!(engine.snapshot().history[0].trigger, Trigger::Schedule);
@@ -1211,25 +1255,35 @@ mod tests {
     }
 
     #[test]
-    fn wake_launch_runs_full_chain_once_even_with_builtin_timer_disabled() {
+    fn wake_obeys_disabled_timer_and_waits_for_the_configured_minute() {
         let (_dir, engine) = engine();
-        let now = Local::now();
+        let now = crate::scheduler::beijing_now();
         let mut disabled = step("disabled", "exit /b 1");
         disabled.enabled = false;
         engine.state.lock().unwrap().config.steps = vec![step("enabled", "exit /b 0"), disabled];
-        engine.wake_scheduled(now);
+        assert!(!engine.tick(now));
+        arm(&engine, now);
+        assert!(!engine.tick(now - chrono::Duration::minutes(1)));
+        assert!(engine.tick(now));
         wait(&engine, || !engine.busy());
-        engine.wake_scheduled(now);
+        assert!(!engine.tick(now));
         let snapshot = engine.snapshot();
         assert_eq!(snapshot.history.len(), 1);
         assert_eq!(snapshot.history[0].trigger, Trigger::Schedule);
         assert_eq!(snapshot.history[0].succeeded, 1);
     }
 
+    fn arm(engine: &Engine, now: DateTime<chrono::FixedOffset>) {
+        let mut state = engine.state.lock().unwrap();
+        state.config.schedule.enabled = true;
+        state.config.schedule.time_hhmm = now.format("%H:%M").to_string();
+    }
+
     #[test]
     fn wake_stays_pending_while_busy_and_can_run_again_next_day() {
         let (dir, engine) = engine();
-        let now = Local::now();
+        let now = crate::scheduler::beijing_now();
+        arm(&engine, now);
         let next = now + chrono::Duration::days(1);
         {
             let mut state = engine.state.lock().unwrap();
@@ -1237,15 +1291,15 @@ mod tests {
             // Reserve the engine deterministically without starting a worker.
             let _manual = engine.prepare(&mut state, Trigger::Manual, None).unwrap();
         }
-        engine.wake_scheduled(now);
+        engine.tick(now);
         assert_eq!(engine.state.lock().unwrap().consumed, None);
         assert!(!dir.path().join("schedule-state.json").exists());
         engine.state.lock().unwrap().active = None;
         engine.tick(now);
         wait(&engine, || !engine.busy());
-        engine.wake_scheduled(now);
+        engine.tick(now);
         assert_eq!(engine.snapshot().history.len(), 1);
-        engine.wake_scheduled(next);
+        engine.tick(next);
         wait(&engine, || !engine.busy());
         assert_eq!(engine.snapshot().history.len(), 2);
         assert_eq!(
@@ -1257,12 +1311,13 @@ mod tests {
     #[test]
     fn failed_scheduled_preparation_does_not_consume_the_day() {
         let (dir, engine) = engine();
-        let now = Local::now();
-        engine.wake_scheduled(now);
+        let now = crate::scheduler::beijing_now();
+        arm(&engine, now);
+        engine.tick(now);
         assert_eq!(engine.state.lock().unwrap().consumed, None);
         assert!(!dir.path().join("schedule-state.json").exists());
         engine.state.lock().unwrap().config.steps = vec![step("enabled", "exit /b 0")];
-        engine.wake_scheduled(now);
+        engine.tick(now);
         wait(&engine, || !engine.busy());
         assert_eq!(engine.snapshot().history.len(), 1);
     }
@@ -1308,6 +1363,7 @@ mod tests {
         };
         let record = engine.run_step(
             &failure,
+            false,
             &AtomicBool::new(false),
             &log,
             &step_log,

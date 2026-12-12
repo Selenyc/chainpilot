@@ -9,7 +9,7 @@ import { crc32, deflateRawSync } from 'node:zlib'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const release = join(root, 'dist-release')
 const manifest = [
-  'chainpilot.exe', 'config.example.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+  'chainpilot.exe', 'setup.ps1', 'setup/Deployment.psm1', 'setup/catalog.json', 'AGENTS.md', 'config.example.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
   'RUST-STDLIB-COPYRIGHT.html', 'SECURITY.md',
   'README.md', 'README.zh-CN.md', 'CHANGELOG.md',
 ]
@@ -49,6 +49,8 @@ async function checkVersion(tag) {
   ]) {
     if (version !== tag.slice(1)) throw new Error(file + ' reports ' + version + ' but the release tag is ' + tag)
   }
+  const bootstrap = await readFile(join(root, 'setup.ps1'), 'utf8')
+  if (!bootstrap.includes("$releaseVersion='" + npm.version + "'")) throw new Error('setup.ps1 version mismatch')
   if (npm.name !== 'chainpilot' || tauri.mainBinaryName !== 'chainpilot') {
     throw new Error('The release manifests must name chainpilot as the executable')
   }

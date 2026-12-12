@@ -1,0 +1,273 @@
+[
+  {
+    "id": "zzz",
+    "name": "绝区零",
+    "tool": "一条龙",
+    "game_files": [
+      "ZenlessZoneZero.exe"
+    ],
+    "game_dirs": [
+      "ZenlessZoneZero Game",
+      "ZenlessZoneZero",
+      "绝区零"
+    ],
+    "tool_dirs": [
+      "ZZZ-OD",
+      "ZenlessZoneZero-OneDragon",
+      "OneDragon"
+    ],
+    "commands": [
+      {
+        "exe": "OneDragon-RuntimeLauncher.exe",
+        "args": [
+          "--onedragon",
+          "--close-game"
+        ]
+      },
+      {
+        "exe": "OneDragon-Launcher.exe",
+        "args": [
+          "-o",
+          "-c"
+        ]
+      }
+    ],
+    "minutes": 90,
+    "hint": "完成一条龙首次初始化，确认手柄驱动和游戏路径。启动器会请求管理员权限，试跑时请留在电脑前。",
+    "release": {
+      "repo": "OneDragon-Anything/ZenlessZoneZero-OneDragon",
+      "tag": "v2.6.2",
+      "asset": "ZenlessZoneZero-OneDragon-v2.6.2-WithRuntime-Full.zip",
+      "size": 368535782,
+      "sha256": "6ae41b9bc1f8ff49e94ae6930d7c7be4b648339b2b62f70e8482ebbe7145383b",
+      "url": "https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/releases/download/v2.6.2/ZenlessZoneZero-OneDragon-v2.6.2-WithRuntime-Full.zip",
+      "pattern": "^ZenlessZoneZero-OneDragon-v[0-9.]+-WithRuntime-Full\\.zip$"
+    }
+  },
+  {
+    "id": "genshin",
+    "name": "原神",
+    "tool": "BetterGI",
+    "game_files": [
+      "YuanShen.exe",
+      "GenshinImpact.exe"
+    ],
+    "game_dirs": [
+      "Genshin Impact Game",
+      "GenshinImpact",
+      "原神"
+    ],
+    "tool_dirs": [
+      "BetterGI",
+      "Better Genshin Impact"
+    ],
+    "commands": [
+      {
+        "exe": "BetterGI.exe",
+        "args": [
+          "startOneDragon"
+        ]
+      }
+    ],
+    "minutes": 120,
+    "hint": "设置游戏目录、一条龙方案和结束后退出，确认缩放、分辨率及权限。",
+    "release": {
+      "repo": "babalae/better-genshin-impact",
+      "tag": "0.68.0",
+      "asset": "BetterGI_v0.68.0.7z",
+      "size": 469634225,
+      "sha256": "a16f31991c4bddb5a4af299303c29d51a5250dfaf0b96d5b9d9198c799c190ef",
+      "url": "https://github.com/babalae/better-genshin-impact/releases/download/0.68.0/BetterGI_v0.68.0.7z",
+      "pattern": "^BetterGI_v[0-9.]+\\.7z$"
+    }
+  },
+  {
+    "id": "starrail",
+    "name": "崩坏：星穹铁道",
+    "tool": "三月七",
+    "game_files": [
+      "StarRail.exe"
+    ],
+    "game_dirs": [
+      "Star Rail Game",
+      "Star Rail/Game",
+      "Star Rail/Star Rail Game",
+      "StarRail",
+      "崩坏：星穹铁道"
+    ],
+    "tool_dirs": [
+      "March7thAssistant",
+      "March7thAssistant_full",
+      "March7th",
+      "三月七"
+    ],
+    "commands": [
+      {
+        "exe": "m7a.exe",
+        "args": [
+          "main",
+          "--after-finish",
+          "None"
+        ]
+      }
+    ],
+    "minutes": 90,
+    "hint": "首次打开 March7th Launcher，阅读免责声明并决定是否同意。核对游戏路径、任务和权限，默认运行可能弹出 UAC。",
+    "release": {
+      "repo": "moesnow/March7thAssistant",
+      "tag": "v2026.12.12",
+      "asset": "March7thAssistant_full.zip",
+      "size": 851518195,
+      "sha256": "055f9d16dafd5d94bab1ccaa9b074eb5cf9b590ee9937603b7ee2f4b55951b95",
+      "url": "https://github.com/moesnow/March7thAssistant/releases/download/v2026.12.12/March7thAssistant_full.zip",
+      "pattern": "^March7thAssistant_full\\.zip$"
+    }
+  },
+  {
+    "id": "ww",
+    "name": "鸣潮",
+    "tool": "ok-ww",
+    "game_files": [
+      "Wuthering Waves.exe"
+    ],
+    "game_dirs": [
+      "Wuthering Waves",
+      "Wuthering Waves Game",
+      "Wuthering Waves/Wuthering Waves Game",
+      "鸣潮"
+    ],
+    "tool_dirs": [
+      "ok-ww",
+      "ok-wuthering-waves"
+    ],
+    "commands": [
+      {
+        "exe": "data/apps/ok-ww/python/python.exe",
+        "args": [
+          "main.py",
+          "-t",
+          "DailyTask",
+          "-e"
+        ],
+        "cwd": "data/apps/ok-ww/working"
+      },
+      {
+        "exe": "data/apps/ok-ww/python/pythonw.exe",
+        "args": [
+          "main.py",
+          "-t",
+          "DailyTask",
+          "-e"
+        ],
+        "cwd": "data/apps/ok-ww/working"
+      }
+    ],
+    "minutes": 160,
+    "hint": "在 ok-ww 中核对游戏路径、日常任务与结束后退出。从游戏完全关闭的状态试跑，若提示需要管理员权限，请保留停用。默认下载国服完整包。",
+    "release": {
+      "repo": "ok-oldking/ok-wuthering-waves",
+      "tag": "v3.8.28",
+      "asset": "ok-ww-win32-China-full-v3.8.28.zip",
+      "size": 253386601,
+      "sha256": "657dbddd47f74ef44f349a4921bf25903c5b71849e01d0fb8961f5a0bffe7096",
+      "url": "https://github.com/ok-oldking/ok-wuthering-waves/releases/download/v3.8.28/ok-ww-win32-China-full-v3.8.28.zip",
+      "pattern": "^ok-ww-win32-China-full-v[0-9.]+\\.zip$"
+    }
+  },
+  {
+    "id": "nte",
+    "name": "异环",
+    "tool": "ok-nte",
+    "game_files": [
+      "HTGame.exe"
+    ],
+    "game_dirs": [
+      "Neverness To Everness/Client/WindowsNoEditor/HT/Binaries/Win64",
+      "Client/WindowsNoEditor/HT/Binaries/Win64",
+      "Neverness To Everness",
+      "异环"
+    ],
+    "tool_dirs": [
+      "ok-nte"
+    ],
+    "commands": [
+      {
+        "exe": "data/apps/ok-nte/working/ok-nte.exe",
+        "args": [
+          "-t",
+          "DailyRoutineTask",
+          "-e"
+        ]
+      },
+      {
+        "exe": "data/apps/ok-nte/python/python.exe",
+        "args": [
+          "main.py",
+          "-t",
+          "DailyRoutineTask",
+          "-e"
+        ],
+        "cwd": "data/apps/ok-nte/working"
+      },
+      {
+        "exe": "data/apps/ok-nte/python/pythonw.exe",
+        "args": [
+          "main.py",
+          "-t",
+          "DailyRoutineTask",
+          "-e"
+        ],
+        "cwd": "data/apps/ok-nte/working"
+      }
+    ],
+    "minutes": 160,
+    "hint": "在 ok-nte 中设置游戏目录和日常任务，确认登录后可以正常进入游戏。",
+    "release": {
+      "repo": "BnanZ0/ok-nte",
+      "tag": "v1.5.20",
+      "asset": "ok-nte-win-x86_64-v1.5.20-full.zip",
+      "size": 386274693,
+      "sha256": "e51400f160c64610ae10656f5a163dac555a00cb1216fd2c3ea9457881ac0ff4",
+      "url": "https://github.com/BnanZ0/ok-nte/releases/download/v1.5.20/ok-nte-win-x86_64-v1.5.20-full.zip",
+      "pattern": "^ok-nte-win-x86_64-v[0-9.]+-full\\.zip$"
+    }
+  },
+  {
+    "id": "bh3",
+    "name": "崩坏3",
+    "tool": "MAA_bbb",
+    "game_files": [
+      "BH3.exe",
+      "BH3Global.exe"
+    ],
+    "game_dirs": [
+      "Honkai Impact 3rd Game",
+      "Honkai Impact 3rd",
+      "崩坏3"
+    ],
+    "tool_dirs": [
+      "Maa_bbb",
+      "MAA_bbb",
+      "mab"
+    ],
+    "commands": [
+      {
+        "exe": "mab.exe",
+        "args": [
+          "--direct-run"
+        ]
+      }
+    ],
+    "minutes": 45,
+    "hint": "在 mab.exe 选择客户端、连接方式和默认任务，检查结束后退出及所需权限。",
+    "release": {
+      "repo": "miaojiuqing/Maa_bbb",
+      "tag": "v1.13.24",
+      "asset": "Maa_bbb-win-x86_64-v1.13.24.zip",
+      "size": 218897846,
+      "sha256": "e93e83f93c810851498dfce49a837c51ded0018ffc3f0cc1e83f9332e3206dca",
+      "url": "https://github.com/miaojiuqing/Maa_bbb/releases/download/v1.13.24/Maa_bbb-win-x86_64-v1.13.24.zip",
+      "pattern": "^Maa_bbb-win-x86_64-v[0-9.]+\\.zip$"
+    }
+  }
+]

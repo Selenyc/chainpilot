@@ -364,15 +364,19 @@ pub fn extract(root: &Path, exe: &Path, step_id: &str) -> Result<String> {
     let black = render_icon(&icon, 0)?;
     let white = render_icon(&icon, 255)?;
     let mut rgba = Vec::with_capacity(PIXEL_BYTES);
-    for (dark, light) in black.chunks_exact(4).zip(white.chunks_exact(4)) {
+    for (dark, light) in black
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(white.as_chunks::<4>().0)
+    {
         // Recover straight alpha from the black/white composites, including legacy AND masks.
         let alpha = 255 - u16::from(light[1].saturating_sub(dark[1]));
         for channel in [2, 1, 0] {
-            let color = if alpha == 0 {
-                0
-            } else {
-                ((u16::from(dark[channel]) * 255 + alpha / 2) / alpha).min(255)
-            };
+            let color = (u16::from(dark[channel]) * 255 + alpha / 2)
+                .checked_div(alpha)
+                .unwrap_or(0)
+                .min(255);
             rgba.push(color as u8);
         }
         rgba.push(alpha as u8);
@@ -475,6 +479,6 @@ mod tests {
             (info.width, info.height, info.color_type),
             (64, 64, png::ColorType::Rgba)
         );
-        assert!(frame.chunks_exact(4).any(|pixel| pixel[3] != 0));
+        assert!(frame.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
     }
 }

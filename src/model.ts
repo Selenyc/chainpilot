@@ -22,6 +22,7 @@ export interface Step {
   accent_color: string
   icon: string
   avatar_path: string | null
+  setup_game?: string | null
   capture_on_failure: boolean
 }
 
@@ -132,6 +133,7 @@ export interface MatrixHistory {
 }
 
 export interface WakeTaskStatus {
+  current_install: boolean
   exists: boolean
   enabled: boolean
   wake_to_run: boolean
@@ -272,9 +274,8 @@ export function duration(ms: number): string {
   return Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分'
 }
 
-export function localDateKey(date: Date): string {
-  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
-    .map(part => String(part).padStart(2, '0')).join('-')
+export function beijingDateKey(date: Date): string {
+  return new Date(date.getTime() + 8 * 3_600_000).toISOString().slice(0, 10)
 }
 
 export function indexMatrix(cells: readonly MatrixCell[]): Map<string, Map<string, MatrixCell>> {
@@ -299,7 +300,7 @@ export function summarizeToday(
     for (const step of run.steps) {
       if (latest.has(step.id)) continue
       latest.set(step.id, {
-        step_id: step.id, date: localDateKey(new Date(run.started_at)), status: step.status,
+        step_id: step.id, date: beijingDateKey(new Date(run.started_at)), status: step.status,
         duration_ms: step.duration_ms, run_id: run.id, log_path: step.step_log_path ?? null,
         screenshot_path: step.screenshot_path ?? null, error: step.error ?? (
           step.status === 'succeeded' ? null : statusLabel[step.status] +

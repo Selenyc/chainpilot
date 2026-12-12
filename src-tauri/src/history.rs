@@ -2,7 +2,7 @@ use crate::{
     config::StepConfig,
     engine::{RunRecord, Status},
 };
-use chrono::{DateTime, Days, Local, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -16,8 +16,12 @@ pub fn keep_history(history: &mut Vec<RunRecord>, today: NaiveDate) {
     let cutoff = today - Days::new(u64::from(MATRIX_MAX_DAYS - 1));
     let mut index = 0;
     history.retain(|record| {
-        let keep =
-            index < SNAPSHOT_RUNS || record.started_at.with_timezone(&Local).date_naive() >= cutoff;
+        let keep = index < SNAPSHOT_RUNS
+            || record
+                .started_at
+                .with_timezone(&crate::scheduler::beijing_offset())
+                .date_naive()
+                >= cutoff;
         index += 1;
         keep
     });
@@ -89,7 +93,10 @@ pub fn matrix(
     let mut winners = HashMap::<_, (DateTime<Utc>, &RunRecord, _)>::new();
     // Newest history is stored first, so deleted steps keep their latest known names.
     for run in runs {
-        let date = run.started_at.with_timezone(&Local).date_naive();
+        let date = run
+            .started_at
+            .with_timezone(&crate::scheduler::beijing_offset())
+            .date_naive();
         if date < dates[0] || date > today {
             continue;
         }
@@ -157,7 +164,7 @@ mod tests {
     use chrono::TimeZone;
 
     fn run(id: &str, date: NaiveDate, hour: u32, status: Status) -> RunRecord {
-        let time = Local
+        let time = crate::scheduler::beijing_offset()
             .from_local_datetime(&date.and_hms_opt(hour, 0, 0).unwrap())
             .single()
             .unwrap();

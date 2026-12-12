@@ -8,12 +8,27 @@
 
 链航是一个 Windows 桌面自动化串行调度器。把程序和脚本排成一条任务链，手动或定时运行，在托盘查看入口，并在主窗口查看日志和历史战报。
 
-## 下载便携包
+## 把链接发给 Agent
 
-v1.1.0 发布后，从同一版本下载 `chainpilot-v1.1.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
+把下面这句话发给能操作目标 Windows 电脑的 Agent，即可开始部署。
+
+> 请按 https://github.com/Selenyc/chainpilot 的 AGENTS.md 安装最新正式版。先检查这台电脑的游戏和助手，列出需要下载和授权的内容。保留已有任务，需要我登录、试跑或点 Windows 授权时打开新手指引。确认后按北京时间每天 05:01 运行，跑完退出，最后复查结果。
+
+[完整部署说明](AGENTS.md) 中列出了检查、安装、授权、更新和回退命令。在已校验的便携包或同版本源码目录，用普通权限的 64 位 PowerShell 7 或 Windows PowerShell 5.1 运行。第一行只检查。确认要安装后再执行第二行，示例选择星铁和鸣潮。
 
 ```powershell
-Get-FileHash .\chainpilot-v1.1.0-windows-x64-portable.zip -Algorithm SHA256
+.\setup.ps1 -Mode Plan -Json
+.\setup.ps1 -Mode Apply -Games starrail,ww -InstallDependencies -InstallTools -OpenGuide
+```
+
+默认安装到 `%LOCALAPPDATA%\Programs\ChainPilot`。脚本只为已识别的游戏准备助手。新步骤默认停用，在「新手指引」里完成登录和单步试跑，确认能独立结束后再启用。需要每次在场授权的入口只能单步试跑。自动启动使用当前登录账户，游戏操作通常需要桌面解锁。
+
+## 下载便携包
+
+从同一版本下载 `chainpilot-v1.2.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
+
+```powershell
+Get-FileHash .\chainpilot-v1.2.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -41,10 +56,31 @@ Get-Content .\SHA256SUMS.txt
 - 每步可以设置前置命令、主命令和后置命令。前后置由 `cmd.exe` 执行。超时分别应用到每次调用。前置命令失败时跳过主命令。后置命令仍会执行，已中止时跳过。仅主命令会重试。
 - 单步用完重试后失败，整链继续运行后续已启用步骤。默认会等待同一 Job Object 中的后代进程，超时或中止时会结束该进程树。开启 `detached_children` 后，主程序退出即继续，不等待已脱离后台进程。
 - 可选的残留进程清理按完整的 `.exe` 文件名匹配，限于同一用户与会话。当前会话里与清理项同名的其他程序也可能被结束。
-- 托盘定时在用户登录后按本地分钟触发。也可在设置里注册 Windows 唤醒任务。注册或移除时需要管理员确认。触发时用已登录用户的普通权限启动链航，或转发到已有实例。能否从休眠唤醒取决于 Windows 和硬件的唤醒计时器。星期留空表示每天。
+- 定时运行使用北京时间。保存时间和星期后，在设置里授权自动启动。Windows 提前一分钟静默启动链航，定时任务和倒计时结束后退出，正在查看的窗口会保留。注册或移除时需要管理员确认。触发时用已登录用户的普通权限启动链航，或转发到已有实例。能否从休眠唤醒取决于 Windows 和硬件的唤醒计时器。星期留空表示每天。
 - 收到定时触发时若正在运行或倒计时，会等到当天空闲再启动。运行线程启动后才消耗当天名额。错过的触发不补跑。已有旧唤醒任务可在设置中重新注册，应用新版权限和实例策略。
 - 失败截图默认关闭。全局和步骤开关同时打开时，失败或超时仅截取主屏，保存在默认日志旁的本机 `screenshots` 目录，默认保留 14 天。静音、HDR 和蓝牙只做尽力恢复，强制结束链航或设备变动时可能无法恢复。
 - 整链成功后才执行收尾动作，倒计时可设为 5 至 3600 秒，期间可取消。`sleep` 对应 Windows 休眠，是否可用取决于系统电源设置。单步试跑只记结果，不触发完成通知或收尾动作。
+
+## 支持的游戏助手
+
+链航可以单独编排任意程序和脚本。下列助手按需从各自的 GitHub Releases 下载，便携包内不包含游戏或助手。使用前请检查项目许可、游戏条款和账号风险。
+
+| 编号 | 游戏 | 上游项目 | 常用入口 |
+| --- | --- | --- | --- |
+| `zzz` | 绝区零 | [OneDragon](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon) | `OneDragon-RuntimeLauncher.exe --onedragon --close-game` |
+| `genshin` | 原神 | [BetterGI](https://github.com/babalae/better-genshin-impact) | `BetterGI.exe startOneDragon` |
+| `starrail` | 崩坏：星穹铁道 | [March7thAssistant](https://github.com/moesnow/March7thAssistant) | `m7a.exe main --after-finish None` |
+| `ww` | 鸣潮 | [ok-wuthering-waves](https://github.com/ok-oldking/ok-wuthering-waves) | `python.exe main.py -t DailyTask -e` |
+| `nte` | 异环 | [ok-nte](https://github.com/BnanZ0/ok-nte) | `ok-nte.exe -t DailyRoutineTask -e` |
+| `bh3` | 崩坏3 | [Maa_bbb](https://github.com/miaojiuqing/Maa_bbb) | `mab.exe --direct-run` |
+
+具体版本、摘要、工作目录和备用入口见 [助手清单](setup/catalog.json)。鸣潮和部分异环版本使用助手自带的 Python。新安装的绝区零一条龙和 BetterGI 会在没有旧配置时预填游戏路径。需要手动完成助手初始化并选择账号、日常任务与退出方式。
+
+当前一条龙、BetterGI 和异环的 `ok-nte.exe` 入口需要每次在场授权。指引只开放单步试跑，Windows 会单独请求本次授权。提权进程由用户自行关闭，超时或中止只会停止等待。三月七默认运行和鸣潮冷启动也可能要求授权，请从游戏关闭状态试跑。遇到授权弹窗时保留停用，进程正常退出不代表游戏内任务完成。
+
+如果有自己的辅助脚本，可以按「准备环境 → 检查更新 → 各游戏 → 恢复环境」编排。先分别试跑，避免重复操作同一设备或按进程名批量关闭程序。没有额外脚本时可直接使用表中的助手。已有手工任务默认保留，不需要其他仓库。
+
+要检查已安装的助手，退出托盘后在安装目录执行 `.\setup.ps1 -Mode CheckUpdates`。需要时用 `-Mode Update -Games ww` 将指定助手装到独立版本目录，用 `-Mode Repair` 修复失效路径。更换入口后重新试跑和确认。维护命令按需运行。
 
 ## Webhook 示例
 
@@ -76,7 +112,8 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.1.0
+node scripts/pack-release.mjs --tag v1.2.0
+.\tests\setup.test.ps1
 ```
 
 构建脚本为 `cargo build --release --locked --features custom-protocol` 设置 Rust 路径重映射。打包脚本校对清单与锁文件版本，检查 EXE 的 x64 格式并扫描本机构建路径，再将便携包和 SHA-256 校验表写到 `dist-release`。发布工作流校验标签、构建提交和校验表后创建 Release 草稿。[发布工作流](.github/workflows/release.yml)

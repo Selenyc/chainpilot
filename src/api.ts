@@ -6,6 +6,9 @@ import type {
 type LogLocation = { path: string | null; runId: string | null }
 
 interface Commands {
+  launch_guide: [undefined, boolean]
+  setup_guide: [undefined, import('./guide-model.ts').GuideReport]
+  open_setup_location: [{ id: string; website: boolean }, void]
   get_state: [undefined, Snapshot]
   save_config: [{ config: Config }, void]
   set_window_theme: [{ theme: Theme }, void]
@@ -25,7 +28,7 @@ interface Commands {
   reveal_step_log: [LogLocation, void]
   get_environment_status: [undefined, EnvironmentStatus]
   get_wake_task_status: [undefined, WakeTaskStatus]
-  register_wake_task: [{ time: string; daysOfWeek: number[] }, WakeTaskStatus]
+  register_wake_task: [{ time: string; daysOfWeek: number[]; replaceExisting: boolean }, WakeTaskStatus]
   remove_wake_task: [undefined, WakeTaskStatus]
   test_notification: [{ config: NotificationConfig }, void]
 }

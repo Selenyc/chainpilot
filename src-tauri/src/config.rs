@@ -32,6 +32,9 @@ pub struct StepConfig {
     pub icon: String,
     #[serde(default)]
     pub avatar_path: Option<String>,
+    /// Remember the selected executable when discovery used a custom root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_game: Option<String>,
     #[serde(default = "enabled")]
     pub capture_on_failure: bool,
 }
@@ -78,7 +81,7 @@ impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            time_hhmm: "05:00".into(),
+            time_hhmm: "05:01".into(),
             weekdays: vec![],
         }
     }
@@ -187,6 +190,9 @@ impl Config {
                 || step.command.trim().is_empty()
             {
                 return Err("每步都需要唯一 ID、名称和执行程序".into());
+            }
+            if step.command.contains('\0') || step.args.iter().any(|a| a.contains('\0')) {
+                return Err("程序或参数包含无效字符".into());
             }
             if !(1..=1440).contains(&step.timeout_minutes)
                 || step.retry_count > 20
@@ -410,7 +416,7 @@ mod tests {
                     .unwrap()
                     .schedule
                     .time_hhmm,
-                "05:00"
+                "05:01"
             );
             let backup = fs::read_dir(dir.path())
                 .unwrap()

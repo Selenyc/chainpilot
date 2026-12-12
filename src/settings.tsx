@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
+import { wakeDetails } from './guide-model.ts'
 import { call } from './api.ts'
 import { actionLabel, parseHeaders } from './model.ts'
 import type { Action, Config, EnvironmentStatus, WakeTaskStatus } from './model.ts'
@@ -21,7 +22,7 @@ function ToggleRow({ label, hint, value, change }: {
 }
 
 function wakeLabel(wake: WakeTaskStatus | null) {
-  return !wake ? '未知' : !wake.exists ? '未注册' : !wake.enabled ? '已停用' : wake.wake_to_run ? '唤醒已开启' : '未开启唤醒'
+  return !wake ? '未知' : !wake.exists ? '未注册' : wake.requires_update ? '需要更新' : !wake.enabled ? '已停用' : wake.wake_to_run ? '唤醒已开启' : '未开启唤醒'
 }
 
 export function Settings({ config, save, pending, flash }: {
@@ -88,6 +89,12 @@ export function Settings({ config, save, pending, flash }: {
     finally { setWorking(false) }
   }
 
+  const { enabled, time_hhmm, weekdays } = draft.schedule
+  const hasStep = config.steps.some(step => step.enabled)
+  const saved = enabled === config.schedule.enabled && time_hhmm === config.schedule.time_hhmm
+    && weekdays.join() === config.schedule.weekdays.join()
+  const { time: wakeTime, mismatch } = wakeDetails(draft.schedule, wake)
+
   async function editWake(action: 'register' | 'remove') {
     setConfirm(null)
     wakeEdit.current = true
@@ -96,7 +103,7 @@ export function Settings({ config, save, pending, flash }: {
     setWorking(true)
     try {
       setWake(action === 'register' ? await call('register_wake_task', {
-        time: draft.schedule.time_hhmm, daysOfWeek: draft.schedule.weekdays,
+        time: draft.schedule.time_hhmm, daysOfWeek: draft.schedule.weekdays, replaceExisting: !!wake?.exists && !wake.current_install,
       }) : await call('remove_wake_task'))
       flash(action === 'register' ? '唤醒计划任务已注册' : '唤醒计划任务已移除')
     } catch (error) { flash(errorText(error), 'error') }
@@ -156,8 +163,8 @@ export function Settings({ config, save, pending, flash }: {
           <p>运行结束后会尽力恢复静音、HDR 和蓝牙。应用被强制结束或设备发生变动时，可能无法恢复。</p>
         </SettingsCard>
         <SettingsCard title="定时调度与休眠唤醒" icon="calendar">
-          <ToggleRow label="托盘定时运行" value={draft.schedule.enabled} change={enabled => schedule({ enabled })} />
-          <Field label="本地运行时间"><input type="time" required value={draft.schedule.time_hhmm}
+          <ToggleRow label="启用定时运行" value={draft.schedule.enabled} change={enabled => schedule({ enabled })} />
+          <Field label="运行时间（北京时间）"><input type="time" required value={draft.schedule.time_hhmm}
             onChange={event => schedule({ time_hhmm: event.target.value })} /></Field>
           <div className="field"><span>运行星期</span><div className="days">
             {week.map((day, index) => {
@@ -173,13 +180,15 @@ export function Settings({ config, save, pending, flash }: {
             <code>{'\\ChainPilot\\DailyWake'}</code>
             {wake?.exists && <p>{wake.time ? `${wake.time} · ` : ''}
               {wake.days_of_week.length ? wake.days_of_week.map(day => `周${week[day - 1]}`).join('、') : '每天'}
-              {wake.next_run && ` · 下次 ${dateTime.format(new Date(wake.next_run))}`}</p>}
-            {wake?.requires_update && <p>此任务使用旧设置，请重新注册以应用普通权限和新版唤醒规则。</p>}
-            <p>按上方时间和星期注册。Windows 会请求管理员确认，唤醒后以普通权限运行。</p>
+              {wake.next_run && ` · 下次启动（系统时间）${dateTime.format(new Date(wake.next_run))}`}</p>}
+            {wake?.exists && !wake.current_install && <p>已有任务指向其他程序或账户。更新会改用当前程序。</p>}
+            {(wake?.requires_update || mismatch) && <p>Windows 任务与当前设置不一致，请更新自动启动。</p>}
+            <p>{time_hhmm && `北京时间 ${time_hhmm === '00:00' ? '前一天 ' : ''}${wakeTime} 静默启动，${time_hhmm} 开跑。`}跑完自动退出，正在查看的窗口会保留。</p>
+            <p>{!hasStep ? '请先启用至少一个可运行的步骤。' : !enabled ? '请先启用定时运行并保存。停用后如需取消唤醒，请移除 Windows 任务。' : !saved ? '请先保存时间和星期，再更新自动启动。' : '仅在设置或移除时请求管理员授权，日常运行使用普通权限。'}</p>
             <div className="actions">
-              <button type="button" disabled={working || pending || !draft.schedule.time_hhmm} onClick={() => setConfirm('register')}>
-                <Icon name="shield" />注册或更新唤醒任务</button>
-              <button type="button" disabled={working || pending || !wake?.exists} onClick={() => setConfirm('remove')}>移除唤醒任务</button>
+              <button type="button" disabled={working || pending || !hasStep || !enabled || !saved || !time_hhmm} onClick={() => setConfirm('register')}>
+                <Icon name="shield" />授权并开启或更新自动启动</button>
+              <button type="button" disabled={working || pending || !wake?.exists || !wake.current_install} onClick={() => setConfirm('remove')}>移除唤醒任务</button>
             </div>
           </div>
         </SettingsCard>
@@ -209,10 +218,11 @@ export function Settings({ config, save, pending, flash }: {
       </div>
       <div className="settings-footer"><button className="primary" disabled={pending || working}>{pending ? '保存中…' : '保存设置'}</button></div>
     </form>
-    {confirm && <Dialog title={confirm === 'register' ? '注册或更新唤醒任务' : '移除唤醒任务'} close={() => setConfirm(null)}>
+    {confirm && <Dialog title={confirm === 'register' ? '授权并开启或更新自动启动' : '移除唤醒任务'} close={() => setConfirm(null)}>
       <div className="dialog-content">
-        <p>{confirm === 'register' ? `将按当前填写的 ${draft.schedule.time_hhmm} 和所选星期注册，Windows 会请求管理员确认。`
+        <p>{confirm === 'register' ? `按所选运行日提前一分钟启动（北京时间 ${wakeTime}），${time_hhmm} 开跑。请在 Windows 弹窗中确认授权。`
           : '将移除 Windows 计划任务 \u005cChainPilot\u005cDailyWake。Windows 会请求管理员确认。'}</p>
+        {confirm === 'register' && wake?.exists && !wake.current_install && <p>将替换其他程序或账户的同名任务，请确认它已经不再使用。</p>}
         <div className="dialog-actions"><button onClick={() => setConfirm(null)}>取消</button>
           <button className={confirm === 'register' ? 'primary' : 'danger'} onClick={() => void editWake(confirm)}>确认</button></div>
       </div>

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0] — 2026-12-12
+
+- Added a documented agent setup flow, a PowerShell installer for the matching portable release and a desktop guide for path review, single-step trials and Windows approval.
+- Added optional discovery and checksum-verified downloads for six assistant projects. New steps start disabled. Entry points requiring per-launch elevation support interactive trials only.
+- Added local diagnostics, on-demand update checks, side-by-side assistant updates, managed path repair, file backups and configuration rollback. Existing custom pipelines are preserved by default.
+- Aligned schedules and daily status with Beijing time (UTC+8). Windows can start ChainPilot silently one minute early. The scheduled instance exits after completion unless in use. Re-register older wake tasks from Settings to apply this behavior.
+- Added portable-package tests for both Windows PowerShell 5.1 and PowerShell 7.
+
 ## [1.1.0] — 2026-12-11
 
 - Added a daily dashboard with separate counts for waiting, running, skipped, and aborted steps. Resume starts at the first enabled step without a successful result today and proceeds in chain order.
