@@ -23,7 +23,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$releaseVersion='1.3.0'
+$releaseVersion='1.4.0'
 Import-Module (Join-Path $PSScriptRoot 'setup\Deployment.psm1') -Force
 if (![Environment]::Is64BitProcess -or $env:OS -ne 'Windows_NT') {throw '请从 Windows 10/11 的 64 位 PowerShell 运行'}
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())

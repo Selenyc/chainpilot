@@ -27,10 +27,10 @@
 
 ## 下载便携包
 
-从同一版本下载 `chainpilot-v1.3.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
+从同一版本下载 `chainpilot-v1.4.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
 
 ```powershell
-Get-FileHash .\chainpilot-v1.3.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.4.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -91,8 +91,8 @@ Get-Content .\SHA256SUMS.txt
 安装到自定义目录时，每次都传同一个 `-InstallDir`。以下两条命令任选其一，先退出托盘。第一条假设已确认启用相关步骤，第二条用于已保存的定时。时间仅为示例。
 
 ```powershell
-.\setup.ps1 -Mode Apply -InstallDir D:\ChainPilot -Time 06:30 -Daily -EnableWake -AllowElevatedWake
-.\setup.ps1 -Mode Wake -InstallDir D:\ChainPilot -AllowElevatedWake
+.\setup.ps1 -Mode Apply -InstallDir D:\Apps\ChainPilot -Time 06:30 -Daily -EnableWake -AllowElevatedWake
+.\setup.ps1 -Mode Wake -InstallDir D:\Apps\ChainPilot -AllowElevatedWake
 ```
 
 体检和向导会对已配置的本地三月七入口运行 `m7a.exe --status`，最多等 5 秒。首次使用请自行打开 March7th Launcher 阅读并确认免责声明。只检测已知问题，不能证明奖励已领取。即使退出码为 0，步骤日志最后 64 KiB 出现明确失败时也会标记「有警告」，本轮不执行成功收尾。每个步骤的诊断保留到它下一次运行，单步试跑不影响其他步骤。
@@ -131,7 +131,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.3.0
+node scripts/pack-release.mjs --tag v1.4.0
 .\tests\setup.test.ps1
 ```
 

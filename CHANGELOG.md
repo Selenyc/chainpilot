@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0] — 2026-12-13
+
+- Added opt-in administrator scheduling through Windows Task Scheduler. The guide flags the five games that need elevation and recognizes existing manually configured steps.
+- Added a Star Rail disclaimer check using `m7a.exe --status` during preflight checks.
+- Capture the primary display before forced termination and warn when process cleanup fails. Run diagnostics now distinguish partial task failures from warnings even when an assistant exits successfully.
+- Resume only unfinished steps. Dashboard cards show run and schedule status, with times displayed consistently in Beijing time (UTC+8).
+
 ## [1.3.0] — 2026-12-13
 
 - Added a resumable eight-item game setup checklist, per-game trial verification and links to optional settings.

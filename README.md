@@ -27,10 +27,10 @@ The eight-item guide saves progress locally. Confirm each account and assistant 
 
 ## Download
 
-From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.3.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
+From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.4.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
 
 ```powershell
-Get-FileHash .\chainpilot-v1.3.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.4.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -86,7 +86,7 @@ New and legacy configurations default to `schedule.allow_elevated=false` and `Le
 
 **Risk** — Every enabled program, script, hook and cleanup action may run with administrator rights without another prompt. Keep the installation, helpers and configuration private and trusted. Turning the switch off blocks future elevated scheduling. Re-register or remove the old Windows task. Cancelling registration can leave the app schedule saved.
 
-Use the same `-InstallDir D:\ChainPilot` for every command on a custom installation. For a reviewed chain with an existing schedule, quit the tray and use `.\setup.ps1 -Mode Wake -InstallDir D:\ChainPilot -AllowElevatedWake`. With Apply, pair the switch with `-EnableWake`, a time and a day selection.
+Use the same `-InstallDir D:\Apps\ChainPilot` for every command on a custom installation. For a reviewed chain with an existing schedule, quit the tray and use `.\setup.ps1 -Mode Wake -InstallDir D:\Apps\ChainPilot -AllowElevatedWake`. With Apply, pair the switch with `-EnableWake`, a time and a day selection.
 
 Doctor and the guide query the configured local March7th CLI with `m7a.exe --status` for up to five seconds. Review the disclaimer yourself in March7th Launcher. Diagnostics retain the latest result for each step across runs. Explicit internal failures in the last 64 KiB of a step log yield a warning even on exit code zero and suppress completion actions. Verify rewards in the game.
 
@@ -124,7 +124,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.3.0
+node scripts/pack-release.mjs --tag v1.4.0
 .\tests\setup.test.ps1
 ```
 
