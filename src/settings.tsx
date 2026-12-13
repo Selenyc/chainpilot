@@ -11,7 +11,7 @@ type Environment = Config['environment']
 type SettingsConfig = Pick<Config, 'autostart' | 'schedule' | 'environment' | 'post_action' | 'notification'>
 
 function SettingsCard({ title, icon, children }: { title: string; icon: IconName; children: ReactNode }) {
-  return <section className="panel settings-card"><h2><Icon name={icon} />{title}</h2>{children}</section>
+  return <section id={title} className="panel settings-card"><h2><Icon name={icon} />{title}</h2>{children}</section>
 }
 
 function ToggleRow({ label, hint, value, change }: {
@@ -25,10 +25,12 @@ function wakeLabel(wake: WakeTaskStatus | null) {
   return !wake ? '未知' : !wake.exists ? '未注册' : wake.requires_update ? '需要更新' : !wake.enabled ? '已停用' : wake.wake_to_run ? '唤醒已开启' : '未开启唤醒'
 }
 
-export function Settings({ config, save, pending, flash }: {
+export function Settings({ section, config, save, pending, flash }: {
+  section?: string
   config: Config; save: (settings: SettingsConfig) => Promise<void>; pending: boolean
   flash: (message: string, kind?: 'error' | 'ok') => void
 }) {
+  useEffect(() => { if (section) document.getElementById(section)?.scrollIntoView() }, [section])
   const [draft, setDraft] = useState<SettingsConfig>(() => ({
     autostart: config.autostart, schedule: config.schedule, environment: config.environment,
     post_action: config.post_action, notification: config.notification,

@@ -43,6 +43,7 @@ function applyTheme(theme: Theme) {
 }
 
 function App() {
+  const [guideSection, setGuideSection] = useState('')
   const [page, setPage] = useState<Page>('today')
   const [state, setState] = useState<Snapshot | null>(null)
   const [logs, setLogs] = useState<LogLine[]>([])
@@ -184,7 +185,7 @@ function App() {
         <div className={`state-indicator${countdown ? ' state-countdown' : active ? ' state-active' : ''}`}><i />{activeLabel}</div>
       </div>
       <nav aria-label="主导航">{pageKeys.map(key => <button key={key} aria-current={page === key ? 'page' : undefined}
-        onClick={() => { setPage(key); window.scrollTo(0, 0) }}><Icon name={pages[key].icon} /><span>{pages[key].label}</span></button>)}</nav>
+        onClick={() => { setGuideSection(''); setPage(key); window.scrollTo(0, 0) }}><Icon name={pages[key].icon} /><span>{pages[key].label}</span></button>)}</nav>
       <div className="sidebar-bottom">
         <div className="sidebar-label">外观</div>
         <div className="sidebar-tools">
@@ -207,11 +208,12 @@ function App() {
         {message?.kind === 'error' && <button onClick={() => void refresh().catch(report)}><Icon name="refresh" />重新连接</button>}
       </Empty>}
       {state && page === 'guide' && <Guide state={state} pending={pending} save={save}
-        run={run} settings={() => setPage('settings')} tasks={() => setPage('tasks')} report={report} />}
-      {state && page === 'today' && (!state.config.steps.length || state.config.steps.some(step => step.id.startsWith('cp.') && !step.enabled)) &&
+        run={run} home={() => { setPage('today'); window.scrollTo(0, 0) }}
+        settings={section => { setGuideSection(section ?? ''); setPage('settings') }} tasks={() => setPage('tasks')} report={report} />}
+      {state && page === 'today' && (!state.config.steps.length || state.config.steps.some(step => step.setup_game)) &&
         <button className="guide-entry panel" onClick={() => setPage('guide')}>
-          <Icon name="target" /><strong>{state.config.steps.length ? '有待确认的游戏步骤' : '首次使用链航'}</strong>
-          <span>识别游戏与助手，试跑后设置自动启动</span><b>打开新手指引 →</b>
+          <Icon name="target" /><strong>{state.config.steps.length ? '游戏配置与试跑' : '首次使用链航'}</strong>
+          <span>查看进度，继续上次配置或检查运行方式</span><b>打开新手指引 →</b>
         </button>}
       {state && page === 'today' && <Dashboard state={state} now={now} pending={pending} run={run} inspect={inspect}
         edit={() => setPage('tasks')} abort={() => perform(() => call('abort_run'))} />}
@@ -225,7 +227,10 @@ function App() {
           clearThrough.current = await call('clear_logs')
           setLogs(existing => mergeLogs(existing, [], clearThrough.current))
         })} />}
-      {state && page === 'settings' && <Settings config={state.config} pending={pending} flash={flash}
+      {page === 'settings' && guideSection && <button className="guide-return" onClick={() => {
+        setGuideSection(''); setPage('guide'); window.scrollTo(0, 0)
+      }}>← 返回新手指引（请先保存修改）</button>}
+      {state && page === 'settings' && <Settings section={guideSection} config={state.config} pending={pending} flash={flash}
         save={settings => save(config => ({ ...config, ...settings }), '设置已保存')} />}
     </main>
     {message && <div className={`toast ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>

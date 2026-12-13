@@ -565,3 +565,15 @@ code, pre, .code-field { font-family: var(--mono); }
   .guide-row { flex-wrap: wrap; gap: 8px; }
   .guide-entry span { display: none; }
 }
+
+.guide-card progress { width: 100%; height: 8px; accent-color: var(--accent-ink); }
+.guide-list { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 14px 0; }
+.guide-list button { justify-content: start; }
+.guide-list .checked { color: var(--good); background: var(--good-fill); }
+.guide-card .guide-trial { display: grid; gap: 7px; }
+.guide-trial .actions { justify-content: start; gap: 14px; }
+.guide-trial input { vertical-align: middle; margin-right: 6px; }
+.guide-card .actions { margin-block: 6px; }
+.guide-card, .settings-card { scroll-margin-top: 18px; }
+.guide-return { margin-bottom: 14px; }
+#finish p { overflow-wrap: anywhere; }

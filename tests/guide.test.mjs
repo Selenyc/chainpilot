@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { addDetected, activateDetected, wakeDetails } from '../src/guide-model.ts'
+import { trialPassed, checklist, addDetected, activateDetected, wakeDetails } from '../src/guide-model.ts'
 import { newStep } from '../src/model.ts'
 
 const item = { id: 'ww', state: 'available', games: ['example'], tools: ['demo'],
@@ -60,4 +60,25 @@ test('pinned packages belong to the selected project and describe one portable a
       assert.match(exe, /\.exe$/i)
     }
   }
+})
+
+const ok = { path: true, login: true, tasks: true, tested: true, enabled: true }
+test('empty setup cannot finish, manual mode needs an explicit choice', () => {
+  assert.equal(checklist([], true, true).complete, false)
+  assert.equal(checklist([ok], true, false).count, 7)
+  assert.equal(checklist([ok], true, true).complete, true)
+})
+test('any pending game, broken path, failed trial or missing environment blocks completion', () => {
+  for (const flag of Object.keys(ok)) {
+    assert.equal(checklist([ok, { ...ok, [flag]: false }], true, true).complete, false)
+  }
+  assert.equal(checklist([ok], false, true).complete, false)
+})
+
+test('trial after setup changes needs a fresh successful result', () => {
+  const mark = { login: true, tasks: true, baseline: 'previous' }
+  assert.equal(trialPassed(mark, 'previous', 'succeeded'), false)
+  assert.equal(trialPassed(mark, 'next', 'failed'), false)
+  assert.equal(trialPassed(mark, 'next', 'succeeded'), true)
+  assert.equal(trialPassed({ ...mark, login: false }, 'next', 'succeeded'), false)
 })

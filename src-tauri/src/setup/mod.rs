@@ -292,6 +292,20 @@ pub fn open_location(config: &Config, id: &str, website: bool) -> Result<()> {
     system_ops::open_path(&item.tools[0])
 }
 
+pub fn guide_keys(config: &Config, dir: &Path) -> Result<Value> {
+    let profile = hash(dir.as_os_str().as_encoded_bytes());
+    let mut keys = BTreeMap::new();
+    for step in &config.steps {
+        let mut copy = step.clone();
+        copy.enabled = false;
+        keys.insert(
+            &step.id,
+            hash(&serde_json::to_vec(&copy).map_err(|e| e.to_string())?),
+        );
+    }
+    Ok(json!({"profile": profile, "steps": keys}))
+}
+
 pub fn guide(config: &Config) -> Result<Vec<catalog::Match>> {
     let root = env::current_exe()
         .ok()

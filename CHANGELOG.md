@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.3.0] — 2026-12-13
+
+- Added a resumable eight-item game setup checklist, per-game trial verification and links to optional settings.
+- Added app-only scheduling and a final review of all enabled steps before a manual run. Existing schedules remain unchanged.
+
 ## [1.2.1] — 2026-12-13
 
 - Start with manual runs and no preselected time. The guide lets each user pick daily or weekly execution and a time before requesting Windows wake permission.

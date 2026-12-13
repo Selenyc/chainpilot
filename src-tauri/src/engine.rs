@@ -122,6 +122,7 @@ pub struct Snapshot {
 
 #[derive(Serialize)]
 pub struct LatestStepRun {
+    trigger: Trigger,
     id: String,
     started_at: DateTime<Utc>,
     steps: Vec<StepRecord>,
@@ -142,6 +143,7 @@ fn latest_step_runs(steps: &[StepConfig], history: &[RunRecord]) -> Vec<LatestSt
             .collect();
         if !steps.is_empty() {
             latest.push(LatestStepRun {
+                trigger: run.trigger,
                 id: run.id.clone(),
                 started_at: run.started_at,
                 steps,

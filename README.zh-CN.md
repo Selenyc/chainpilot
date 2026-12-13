@@ -23,12 +23,14 @@
 
 默认安装到 `%LOCALAPPDATA%\Programs\ChainPilot`。脚本只为已识别的游戏准备助手。新步骤默认停用，在「新手指引」里完成登录和单步试跑，确认能独立结束后再启用。需要每次在场授权的入口只能单步试跑。自动启动使用当前登录账户，游戏操作通常需要桌面解锁。
 
+新手指引按八项显示配置进度。先核对环境，逐个游戏确认账号和助手任务，单步试跑后核对游戏内结果。进度保存在本机，修改命令或路径后请重新核对。可跳过未启用的游戏、通知、收尾和后台授权。只保存应用内定时需保持链航运行。最后可核对所有已启用步骤并选择立即运行、等待定时或暂不运行。
+
 ## 下载便携包
 
-从同一版本下载 `chainpilot-v1.2.1-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
+从同一版本下载 `chainpilot-v1.3.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
 
 ```powershell
-Get-FileHash .\chainpilot-v1.2.1-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.3.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -112,7 +114,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.2.1
+node scripts/pack-release.mjs --tag v1.3.0
 .\tests\setup.test.ps1
 ```
 

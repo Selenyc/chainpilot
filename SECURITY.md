@@ -2,7 +2,7 @@
 
 ## Supported releases
 
-Security fixes are issued for the latest 1.x release. The controls below describe v1.2.1.
+Security fixes are issued for the latest 1.x release. The controls below describe v1.3.0.
 
 ## Reporting a vulnerability
 

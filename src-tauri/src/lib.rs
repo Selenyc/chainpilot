@@ -381,6 +381,8 @@ async fn setup_guide(engine: State<'_, Arc<Engine>>) -> Result<serde_json::Value
     blocking(move || {
         Ok(serde_json::json!({
             "items": setup::guide(&config)?,
+            "keys": setup::guide_keys(&config, &dir)?,
+            "missing": setup::missing(&config, &dir),
             "diagnostics": setup::diagnostics::last(&dir, &logs, &config)
         }))
     })

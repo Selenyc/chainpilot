@@ -353,3 +353,24 @@ fn schedule_requires_personal_choices_and_keeps_existing_times() {
     assert!(replay.schedule.enabled && replay.schedule.weekdays.is_empty());
     assert_eq!(replay.schedule.time_hhmm, "08:32");
 }
+
+#[test]
+fn guide_marks_follow_profile_and_command_but_survive_activation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    pair(dir);
+    execute(dir, setup(dir, Mode::Apply)).unwrap();
+    let mut config: Config =
+        serde_json::from_value(read_config(&dir.join("config.json")).unwrap().0).unwrap();
+    let first = guide_keys(&config, dir).unwrap();
+    assert_ne!(
+        first["profile"],
+        guide_keys(&config, &dir.join("other")).unwrap()["profile"]
+    );
+    config.steps[0].enabled = true;
+    assert_eq!(first, guide_keys(&config, dir).unwrap());
+    config.steps[0].args.push("private-argument".into());
+    let changed = guide_keys(&config, dir).unwrap();
+    assert_ne!(first["steps"], changed["steps"]);
+    assert!(!changed.to_string().contains("private-argument"));
+}

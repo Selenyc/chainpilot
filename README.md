@@ -23,12 +23,14 @@ The [agent guide](AGENTS.md) covers setup, approval, updates and rollback. Run t
 
 The default destination is `%LOCALAPPDATA%\Programs\ChainPilot`. Only detected games are eligible for assistant installation. New steps start disabled. Use **新手指引** to sign in, try each step and confirm that it runs independently. Entries requiring approval on every launch are limited to trials. Scheduled desktop automation needs a logged-in user and usually an unlocked desktop.
 
+The eight-item guide saves progress locally. Confirm each account and assistant task, run a trial and check its in-game result. Changed commands or paths require a new check. You can skip disabled games and optional settings. App-only schedules require ChainPilot to remain open. Review all enabled steps before starting a run, waiting for a schedule or leaving the guide.
+
 ## Download
 
-From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.2.1-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
+From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.3.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
 
 ```powershell
-Get-FileHash .\chainpilot-v1.2.1-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.3.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -112,7 +114,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.2.1
+node scripts/pack-release.mjs --tag v1.3.0
 .\tests\setup.test.ps1
 ```
 

@@ -95,7 +95,7 @@ export interface Snapshot {
   countdown: { action: Action; deadline_ms: number } | null
   next_run: string | null
   history: RunRecord[]
-  latest_step_runs: Pick<RunRecord, 'id' | 'started_at' | 'steps'>[]
+  latest_step_runs: Pick<RunRecord, 'id' | 'trigger' | 'started_at' | 'steps'>[]
   logs: LogLine[]
   run_progress: {
     started_at: string
