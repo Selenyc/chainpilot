@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.2.1] — 2026-12-13
+
+- Start with manual runs and no preselected time. The guide lets each user pick daily or weekly execution and a time before requesting Windows wake permission.
+- Require an explicit time and frequency for setup with `-EnableWake`. Keep existing schedules on upgrade.
+
 ## [1.2.0] — 2026-12-12
 
 - Added a documented agent setup flow, a PowerShell installer for the matching portable release and a desktop guide for path review, single-step trials and Windows approval.

@@ -31,7 +31,7 @@ fn scan_and_verify_are_read_only_and_empty_by_default() {
     assert!(!p.exists());
     assert_eq!(r.items.len(), 6);
     assert!(r.items.iter().all(|i| i.state == "missing_game"));
-    assert_eq!(r.schedule.time_hhmm, "05:01");
+    assert_eq!(r.schedule.time_hhmm, "");
     assert!(!r.schedule.enabled);
     assert!(!r.wake_matches);
     assert!(execute(&p, request(Mode::Wake)).is_err());
@@ -56,10 +56,12 @@ fn install_replay_and_explicit_activation() {
     confirm.ready.push("starrail".into());
     confirm.enable_schedule = true;
     confirm.time = Some("00:00".into());
+    confirm.weekdays = Some(vec![1, 5]);
     let ready = execute(dir, confirm).unwrap();
     assert_eq!(ready.enabled_count, 1);
     assert_eq!(ready.schedule.time_hhmm, "00:00");
     assert!(ready.schedule.enabled);
+    assert_eq!(ready.schedule.weekdays, [1, 5]);
     assert!(ready.missing_steps.is_empty());
     assert_eq!(
         execute(dir, request(Mode::Rollback)).unwrap().enabled_count,
@@ -321,4 +323,33 @@ fn shared_unreal_exe_is_not_a_game_and_missing_scripts_are_detected() {
     fixture(dir, "folder/run.ps1");
     fixture(dir, "missing.py");
     assert!(missing(&cfg, dir).is_empty());
+}
+
+#[test]
+fn schedule_requires_personal_choices_and_keeps_existing_times() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    pair(dir);
+    let mut first = setup(dir, Mode::Apply);
+    first.ready.push("starrail".into());
+    first.time = Some("05:01".into());
+    execute(dir, first).unwrap();
+    for (time, weekdays) in [(None, Some(vec![])), (Some("08:32".into()), None)] {
+        let mut req = request(Mode::Apply);
+        req.enable_schedule = true;
+        req.time = time;
+        req.weekdays = weekdays;
+        assert!(execute(dir, req).is_err());
+    }
+    let old = execute(dir, request(Mode::Inspect)).unwrap();
+    assert!(!old.schedule.enabled);
+    assert_eq!(old.schedule.time_hhmm, "05:01");
+    let mut req = request(Mode::Apply);
+    req.time = Some("08:32".into());
+    req.weekdays = Some(vec![]);
+    req.enable_schedule = true;
+    execute(dir, req).unwrap();
+    let replay = execute(dir, request(Mode::Apply)).unwrap();
+    assert!(replay.schedule.enabled && replay.schedule.weekdays.is_empty());
+    assert_eq!(replay.schedule.time_hhmm, "08:32");
 }

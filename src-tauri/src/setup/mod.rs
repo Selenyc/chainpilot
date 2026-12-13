@@ -42,6 +42,7 @@ pub struct Request {
     select: Vec<String>,
     ready: Vec<String>,
     time: Option<String>,
+    weekdays: Option<Vec<u8>>,
     tool_root: Option<PathBuf>,
     isolated: bool,
     append: bool,
@@ -197,7 +198,19 @@ fn plan(raw: &mut Value, req: &Request, found: &[catalog::Match]) -> Result<Vec<
             changed.push("time".to_string());
         }
     }
+    if let Some(days) = &req.weekdays {
+        if cfg.schedule.weekdays != *days {
+            if raw.get("schedule").is_none() {
+                raw["schedule"] = json!(cfg.schedule);
+            }
+            raw["schedule"]["weekdays"] = json!(days);
+            changed.push("weekdays".into());
+        }
+    }
     if req.enable_schedule && !cfg.schedule.enabled {
+        if req.time.as_deref().is_none_or(str::is_empty) || req.weekdays.is_none() {
+            return Err("首次开启定时前，请先选择运行时间和运行日".into());
+        }
         if !validated(raw)?.steps.iter().any(|s| s.enabled) {
             return Err("请至少确认一个能独立完成的步骤后再打开定时".into());
         }

@@ -81,7 +81,7 @@ impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            time_hhmm: "05:01".into(),
+            time_hhmm: "".into(),
             weekdays: vec![],
         }
     }
@@ -219,8 +219,12 @@ impl Config {
             }
         }
         let time = &self.schedule.time_hhmm;
-        if time.len() != 5
-            || chrono::NaiveTime::parse_from_str(time, "%H:%M").is_err()
+        let valid_time = if time.is_empty() {
+            !self.schedule.enabled
+        } else {
+            time.len() == 5 && chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok()
+        };
+        if !valid_time
             || self
                 .schedule
                 .weekdays
@@ -416,7 +420,7 @@ mod tests {
                     .unwrap()
                     .schedule
                     .time_hhmm,
-                "05:01"
+                ""
             );
             let backup = fs::read_dir(dir.path())
                 .unwrap()

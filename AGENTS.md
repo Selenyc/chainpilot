@@ -27,7 +27,7 @@ For Windows deployment, start with the read-only plan below. Ask the user to han
 
 ## 2. 安装并生成待确认步骤
 
-说明选择了哪些游戏、要下载的项目和大小、写入位置、管理员弹窗及用途。只请求尚未授权的操作。保留手工步骤，已有同名或相同命令时不重复添加。写配置或升级前请从托盘退出链航，先等待正在执行的任务结束。
+游戏范围、运行方式、时间、星期、通知、收尾操作和环境设置都由用户决定。保留已有选择，不套用示例值。说明选择了哪些游戏、要下载的项目和大小、写入位置、管理员弹窗及用途。只请求尚未授权的操作。保留手工步骤，已有同名或相同命令时不重复添加。写配置或升级前请从托盘退出链航，先等待正在执行的任务结束。
 
 ```powershell
 & .\setup.ps1 -Mode Apply -Games starrail,ww -InstallDependencies -InstallTools -OpenGuide -Json
@@ -42,14 +42,14 @@ For Windows deployment, start with the read-only plan below. Ask the user to han
 
 引导用户核对助手目录、首次登录、选择任务、确认游戏条款和权限、单步试跑并检查游戏内结果。不得代输密码、自动点击授权、关闭安全机制或创建永久提权入口。试跑会真实操作电脑，须由用户主动发起。需要每次点 UAC 的模板会标为 `interactive_only`，只能现场单步运行。中止时需要用户自行关闭已提权的助手。
 
-能独立完成并退出的步骤，在指引中点「确认并启用」。用户确认时间后点「授权自动启动」，由 Windows 显示系统授权。也可以在用户已明确确认下列步骤和时间后，从托盘退出链航，再执行等价命令。只把通过核对的编号传给 `-Ready`。
+能独立完成并退出的步骤，在指引中点「确认并启用」。默认只手动运行，时间留空。先让用户选择是否定时，再问运行日和北京时间。用户确认需要 Windows 自动启动后点「授权自动启动」，由 Windows 显示系统授权。也可以在用户已明确确认下列步骤和时间后，从托盘退出链航，再执行等价命令。只把通过核对的编号传给 `-Ready`。
 
 ```powershell
-& .\setup.ps1 -Mode Apply -Games ww -Ready ww -Time '05:01' -EnableWake -Json
+& .\setup.ps1 -Mode Apply -Games ww -Ready ww -Json
 & .\setup.ps1 -Mode Doctor -Json
 ```
 
-定时按北京时间，示例在 05:00 用当前交互账户普通权限静默启动，05:01 按顺序运行。电脑需开机或支持定时唤醒，账户保持登录，操作桌面通常还需解锁。后台新实例结束后自行退出，已打开的程序保持运行。无需额外创建服务或登录启动项。
+此命令仅启用已确认的步骤，不开启新定时。用户选择自动启动后才加 `-Time`（用户指定的 HH:mm）、`-Daily` 或 `-Weekdays`（周一至周日为 1 至 7）以及 `-EnableWake`。不确定就保留手动运行。Windows 会按北京时间提前一分钟静默启动。电脑需开机或支持定时唤醒，账户保持登录，操作桌面通常还需解锁。后台新实例结束后自行退出，已打开的程序保持运行。无需额外创建服务或登录启动项。
 
 核对 `report.enabled_count`、`schedule`、`wake_matches`、`wake.next_run` 和失效步骤。授权取消时已保存的应用内定时可能仍生效，Windows 自动启动单独核对。可用 `-Mode Wake` 重试，任务指向其他程序或账户时，只有经确认才加 `-ReplaceWake`。`-Mode RemoveWake` 仅移除当前安装的 Windows 任务，应用内定时在设置里单独关闭。
 

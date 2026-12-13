@@ -164,7 +164,7 @@ export function Settings({ config, save, pending, flash }: {
         </SettingsCard>
         <SettingsCard title="定时调度与休眠唤醒" icon="calendar">
           <ToggleRow label="启用定时运行" value={draft.schedule.enabled} change={enabled => schedule({ enabled })} />
-          <Field label="运行时间（北京时间）"><input type="time" required value={draft.schedule.time_hhmm}
+          <Field label="运行时间（北京时间）"><input type="time" required={enabled} value={draft.schedule.time_hhmm}
             onChange={event => schedule({ time_hhmm: event.target.value })} /></Field>
           <div className="field"><span>运行星期</span><div className="days">
             {week.map((day, index) => {
@@ -183,7 +183,7 @@ export function Settings({ config, save, pending, flash }: {
               {wake.next_run && ` · 下次启动（系统时间）${dateTime.format(new Date(wake.next_run))}`}</p>}
             {wake?.exists && !wake.current_install && <p>已有任务指向其他程序或账户。更新会改用当前程序。</p>}
             {(wake?.requires_update || mismatch) && <p>Windows 任务与当前设置不一致，请更新自动启动。</p>}
-            <p>{time_hhmm && `北京时间 ${time_hhmm === '00:00' ? '前一天 ' : ''}${wakeTime} 静默启动，${time_hhmm} 开跑。`}跑完自动退出，正在查看的窗口会保留。</p>
+            <p>{time_hhmm ? `北京时间 ${time_hhmm === '00:00' ? '前一天 ' : ''}${wakeTime} 静默启动，${time_hhmm} 开跑。跑完自动退出，正在查看的窗口会保留。` : '请先选择运行时间。'}</p>
             <p>{!hasStep ? '请先启用至少一个可运行的步骤。' : !enabled ? '请先启用定时运行并保存。停用后如需取消唤醒，请移除 Windows 任务。' : !saved ? '请先保存时间和星期，再更新自动启动。' : '仅在设置或移除时请求管理员授权，日常运行使用普通权限。'}</p>
             <div className="actions">
               <button type="button" disabled={working || pending || !hasStep || !enabled || !saved || !time_hhmm} onClick={() => setConfirm('register')}>

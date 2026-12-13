@@ -18,7 +18,14 @@ type Props = {
 }
 
 export function Guide({ state, pending, save, run, settings, tasks, report }: Props) {
-  const { steps, schedule } = state.config
+  const { steps, schedule: saved } = state.config
+  const [frequency, setFrequency] = useState<'' | 'daily' | 'weekly'>('')
+  const [chosenTime, setChosenTime] = useState('')
+  const [selectedDays, setSelectedDays] = useState<number[]>([])
+  const schedule = saved.enabled ? saved : {
+    enabled: false, time_hhmm: chosenTime, weekdays: frequency === 'weekly' ? selectedDays : [],
+  }
+  const ready = saved.enabled || !!(chosenTime && (frequency === 'daily' || (frequency === 'weekly' && selectedDays.length)))
   const [items, setItems] = useState<GuideItem[]>([])
   const [diagnostics, setDiagnostics] = useState<SetupDiagnostic[]>([])
   const [wake, setWake] = useState<WakeTaskStatus | null>(null)
@@ -58,9 +65,10 @@ export function Guide({ state, pending, save, run, settings, tasks, report }: Pr
       await save(c => activateDetected(c, action.item), '已启用此步骤')
       return
     }
+    if (!ready) return
     setWorking(true)
     try {
-      if (!schedule.enabled) await save(c => ({ ...c, schedule: { ...c.schedule, enabled: true } }), '定时已保存')
+      if (!schedule.enabled) await save(c => ({ ...c, schedule: { ...schedule, enabled: true } }), '定时已保存')
       setWake(await call('register_wake_task', { time: schedule.time_hhmm, daysOfWeek: schedule.weekdays, replaceExisting: !!wake?.exists && !wake.current_install }))
       await refresh()
     } finally { setWorking(false) }
@@ -127,13 +135,30 @@ export function Guide({ state, pending, save, run, settings, tasks, report }: Pr
         <button disabled={!state.running || state.stopping} onClick={() => void call('abort_run').catch(report)}>中止运行</button></footer>
     </section>
     <section className="panel guide-card">
-      <header><div><h2>3　授权自动启动</h2><p>使用当前登录的 Windows 账户。电脑需保持开机或允许定时唤醒，游戏操作通常需要桌面解锁。</p></div>
-        <button onClick={settings}>调整时间和星期</button></header>
+      <header><div><h2>3　选择运行方式</h2><p>{saved.enabled ? '已使用保存的定时设置。' : '现在只手动运行。需要自动运行时，再选择时间和运行日。'}游戏操作通常需要登录并解锁桌面。</p></div>
+        <button onClick={settings}>更多定时设置</button></header>
+      {!saved.enabled && <div className="guide-options">
+        <label className="field">运行时间（北京时间）
+          <input type="time" value={chosenTime} onChange={e => setChosenTime(e.target.value)} />
+        </label>
+        <label className="field">运行日
+          <select value={frequency} onChange={e => setFrequency(e.target.value as typeof frequency)}>
+            <option value="">请选择</option><option value="daily">每天</option><option value="weekly">指定星期</option>
+          </select>
+        </label>
+        {frequency === 'weekly' && <div className="days">{week.map((day, i) => {
+          const n = i + 1
+          const active = selectedDays.includes(n)
+          return <button key={n} aria-label={'星期' + day} aria-pressed={active} onClick={() =>
+            setSelectedDays(active ? selectedDays.filter(d => d !== n) : [...selectedDays, n].sort())}>{day}</button>
+        })}</div>}
+        <button onClick={tasks}>保留手动运行</button>
+      </div>}
       <div className="guide-schedule">
-        <div><small>{days} · 北京时间</small>
+        {ready ? <div><small>{days} · 北京时间</small>
           <strong>{schedule.time_hhmm === '00:00' && '前一天 '}{time} 静默启动　→　{schedule.time_hhmm} 开跑</strong>
-          <p>{matches ? '已登记。后台任务和倒计时结束后自动退出。' : schedule.enabled ? '软件内定时已开，Windows 自动启动尚未确认。' : '尚未打开定时。授权前将先保存定时设置。'}</p></div>
-        <button className={matches ? '' : 'primary'} disabled={busy || loading || !enabled || matches || !wake}
+          <p>{matches ? '已登记。后台任务和倒计时结束后自动退出。' : schedule.enabled ? '软件内定时已开，Windows 自动启动尚未确认。' : '尚未打开定时。授权前将先保存定时设置。'}</p></div> : <span>选好时间和运行日后，可以申请 Windows 自动启动。</span>}
+        <button className={matches ? '' : 'primary'} disabled={!ready || busy || loading || !enabled || matches || !wake}
           onClick={() => setConfirm({ type: 'wake' })}><Icon name={matches ? 'check' : 'shield'} />
           {working ? '等待系统确认' : matches ? '已授权' : '授权自动启动'}</button>
       </div>

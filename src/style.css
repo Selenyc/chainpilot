@@ -557,6 +557,8 @@ code, pre, .code-field { font-family: var(--mono); }
 .guide-row .guide-good { color: var(--good); background: var(--good-fill); }
 .guide-summary summary { cursor: pointer; font-size: 12px; margin-top: 4px; color: var(--accent-ink); }
 .guide-summary code, .setup-guide .dialog-content code { display: block; padding-top: 3px; font-size: 12px; overflow-wrap: anywhere; }
+.guide-options { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 16px; }
+.guide-options .field { min-width: 152px; }
 .guide-schedule { background: var(--surface); padding: 14px 16px; border-radius: 8px; }
 .guide-schedule strong { display: block; margin-top: 5px; font-size: 16px; font-variant-numeric: tabular-nums; }
 @media (max-width: 1000px) {

@@ -30,6 +30,11 @@ test('activation requires matching original command and explicit confirmation', 
   assert.throws(() => activateDetected(config, pending))
 })
 
+test('empty schedule does not invent a wake time', () => {
+  assert.deepEqual(wakeDetails({ enabled: false, weekdays: [], time_hhmm: '' }, null),
+    { time: '', matches: false, mismatch: false })
+})
+
 test('wake check handles previous-day rotation, missing task and wrong program', () => {
   const slot = { enabled: true, weekdays: [1,7], time_hhmm: '00:00' }
   const wake = { enabled: true, exists: true, current_install: true, wake_to_run: true,

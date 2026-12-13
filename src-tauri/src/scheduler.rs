@@ -141,6 +141,7 @@ mod tests {
     fn suppresses_a_previously_consumed_date() {
         let schedule = ScheduleConfig {
             enabled: true,
+            time_hhmm: "05:01".into(),
             ..Default::default()
         };
         let now = Utc.with_ymd_and_hms(2026, 12, 7, 5, 1, 1).unwrap();

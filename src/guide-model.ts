@@ -32,6 +32,7 @@ export interface GuideItem {
 
 export function wakeDetails(schedule: Config['schedule'], wake: WakeTaskStatus | null) {
   const { time_hhmm, weekdays } = schedule
+  if (!time_hhmm) return { time: '', mismatch: !!wake?.exists, matches: false }
   const [hours = 0, minutes = 0] = time_hhmm.split(':').map(Number)
   const start = (hours * 60 + minutes + 1439) % 1440
   const time = [Math.floor(start / 60), start % 60].map(n => String(n).padStart(2, '0')).join(':')

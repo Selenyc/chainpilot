@@ -12,7 +12,7 @@ ChainPilot runs Windows desktop tasks in order. Build a pipeline from executable
 
 Give the following request to an agent with shell and file access on the target Windows PC.
 
-> Follow AGENTS.md at https://github.com/Selenyc/chainpilot to install the latest stable release. Inspect my existing games and assistants first. Explain any downloads and permissions, preserve my pipeline, and open the guide for login, trials and Windows approval. After confirmation, schedule 05:01 Beijing time daily, exit after the run and verify the result.
+> Follow AGENTS.md at https://github.com/Selenyc/chainpilot to install the latest stable release. Inspect my existing games and assistants first. Explain any downloads and permissions, preserve my pipeline, and open the guide for login, trials and Windows approval. Ask whether I prefer manual or scheduled runs. For scheduled runs, ask for the days, Beijing time and permission to start automatically. Verify the result.
 
 The [agent guide](AGENTS.md) covers setup, approval, updates and rollback. Run the following in an ordinary 64-bit PowerShell 7 or Windows PowerShell 5.1 session inside the verified portable package or the matching release checkout. The first command inspects only. After approval, the second installs for two selected games.
 
@@ -25,10 +25,10 @@ The default destination is `%LOCALAPPDATA%\Programs\ChainPilot`. Only detected g
 
 ## Download
 
-From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.2.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
+From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.2.1-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
 
 ```powershell
-Get-FileHash .\chainpilot-v1.2.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.2.1-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -112,7 +112,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.2.0
+node scripts/pack-release.mjs --tag v1.2.1
 .\tests\setup.test.ps1
 ```
 

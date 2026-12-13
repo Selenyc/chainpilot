@@ -118,10 +118,11 @@ try {
     $b=& $localScript @opts -Mode Apply | ConvertFrom-Json
     Assert-SetupTest (!$b.report.changes.Count -and $b.report.step_count -eq 1) '重复安装改变了配置'
     Assert-SetupFailure {& $localScript @opts -Mode Apply -EnableWake} '隔离测试'
-    $c=& $localScript @opts -Mode Apply -Games starrail -Ready starrail -Time '06:07' | ConvertFrom-Json
-    Assert-SetupTest ($c.report.enabled_count -eq 1 -and $c.report.schedule.time_hhmm -eq '06:07' -and !$c.report.wake_matches) '确认启用或设置时间失败'
+    Assert-SetupFailure {& $localScript @opts -Mode Apply -Weekdays 3 -Daily} '只能选一种'
+    $c=& $localScript @opts -Mode Apply -Games starrail -Ready starrail -Time '06:07' -Weekdays 5,1,5 | ConvertFrom-Json
+    Assert-SetupTest ($c.report.enabled_count -eq 1 -and ($c.report.schedule.weekdays -join ',') -eq '1,5' -and $c.report.schedule.time_hhmm -eq '06:07' -and !$c.report.wake_matches) '确认启用或设置时间失败'
     $d=& $localScript @opts -Mode Rollback | ConvertFrom-Json
-    Assert-SetupTest ($d.report.enabled_count -eq 0 -and $d.report.schedule.time_hhmm -eq '05:01') '配置回退失败'
+    Assert-SetupTest ($d.report.enabled_count -eq 0 -and $d.report.schedule.time_hhmm -eq '' -and !$d.report.schedule.weekdays.Count) '配置回退失败'
     Write-Host 'Testing moved paths and repair...'
     $new=Join-Path $work '移动后'
     [void][IO.Directory]::CreateDirectory($new)

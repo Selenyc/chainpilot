@@ -12,7 +12,7 @@
 
 把下面这句话发给能操作目标 Windows 电脑的 Agent，即可开始部署。
 
-> 请按 https://github.com/Selenyc/chainpilot 的 AGENTS.md 安装最新正式版。先检查这台电脑的游戏和助手，列出需要下载和授权的内容。保留已有任务，需要我登录、试跑或点 Windows 授权时打开新手指引。确认后按北京时间每天 05:01 运行，跑完退出，最后复查结果。
+> 请按 https://github.com/Selenyc/chainpilot 的 AGENTS.md 安装最新正式版。先检查这台电脑的游戏和助手，列出需要下载和授权的内容。保留已有任务，需要我登录、试跑或点 Windows 授权时打开新手指引。先让我选择手动或定时运行。如果选定时，再问我运行日、北京时间和是否授权 Windows 自动启动。最后复查结果。
 
 [完整部署说明](AGENTS.md) 中列出了检查、安装、授权、更新和回退命令。在已校验的便携包或同版本源码目录，用普通权限的 64 位 PowerShell 7 或 Windows PowerShell 5.1 运行。第一行只检查。确认要安装后再执行第二行，示例选择星铁和鸣潮。
 
@@ -25,10 +25,10 @@
 
 ## 下载便携包
 
-从同一版本下载 `chainpilot-v1.2.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
+从同一版本下载 `chainpilot-v1.2.1-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
 
 ```powershell
-Get-FileHash .\chainpilot-v1.2.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.2.1-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -112,7 +112,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.2.0
+node scripts/pack-release.mjs --tag v1.2.1
 .\tests\setup.test.ps1
 ```
 

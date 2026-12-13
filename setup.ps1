@@ -5,7 +5,7 @@
 .EXAMPLE
   .\setup.ps1 -Mode Plan -Json
   .\setup.ps1 -Mode Apply -Games genshin,ww -InstallTools -InstallDependencies
-  .\setup.ps1 -Mode Apply -Ready starrail,ww -EnableWake
+  .\setup.ps1 -Mode Apply -Games starrail,ww -OpenGuide
 #>
 [CmdletBinding()]
 param(
@@ -15,6 +15,7 @@ param(
     [string[]]$Games=@(), [string[]]$Roots=@(),
     [hashtable]$GamePaths=@{}, [hashtable]$ToolPaths=@{},
     [string[]]$Ready=@(),
+    [switch]$Daily, [ValidateRange(1,7)][int[]]$Weekdays=@(),
     [ValidatePattern('^([01][0-9]|2[0-3]):[0-5][0-9]$')][string]$Time,
     [switch]$InstallTools, [switch]$InstallDependencies, [switch]$Upgrade, [switch]$AppOnly,
     [switch]$Append, [switch]$EnableWake, [switch]$ReplaceWake,
@@ -22,7 +23,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$releaseVersion='1.2.0'
+$releaseVersion='1.2.1'
 Import-Module (Join-Path $PSScriptRoot 'setup\Deployment.psm1') -Force
 if (![Environment]::Is64BitProcess -or $env:OS -ne 'Windows_NT') {throw '请从 Windows 10/11 的 64 位 PowerShell 运行'}
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -37,6 +38,11 @@ if ($Isolated -and (!$env:CHAINPILOT_CONFIG_DIR -or !$PSBoundParameters.Contains
     $InstallDependencies -or $EnableWake -or $Mode -in 'Wake','RemoveWake')) { throw '隔离测试需要独立的配置目录和安装目录，不能修改依赖或 Windows 计划任务' }
 if ($Isolated -and ((Get-LocalDirectory $env:CHAINPILOT_CONFIG_DIR) -eq (Join-Path $env:APPDATA 'chainpilot') -or
     (Get-LocalDirectory $InstallDir) -eq (Join-Path $env:LOCALAPPDATA 'Programs\ChainPilot'))) {throw '隔离测试不能使用默认安装目录或配置目录'}
+if (($Daily -or $Weekdays.Count) -and ($AppOnly -or $Mode -ne 'Apply')) {throw '运行日仅可在 Apply 配置任务时指定'}
+if ($Daily -and $Weekdays.Count) {throw '每天和指定星期只能选一种'}
+if ($EnableWake -and (!$Time -or (!$Daily -and !$Weekdays.Count))) {
+    throw '请先让用户选择运行时间和运行日。使用 -Time 配合 -Daily 或 -Weekdays，沿用已启用的定时请用 -Mode Wake'
+}
 if (!$Isolated -and $env:LOCALAPPDATA -match '[\\/]#!sandbox\.') {throw '当前终端使用临时沙箱目录，请切换到用户的普通权限终端'}
 if (($Mode -in 'Wake','RemoveWake' -or $EnableWake) -and $env:CHAINPILOT_CONFIG_DIR) {throw 'Windows 唤醒只支持默认用户配置'}
 if ($OpenGuide -and ($Isolated -or $Mode -ne 'Apply')) {throw '从正式安装目录使用 -Mode Apply -OpenGuide'}
@@ -114,6 +120,8 @@ try {
     $request.append=[bool]$Append
     $request.enable_schedule=[bool]$EnableWake
     if ($Time) {$request.time=$Time}
+    if ($Daily) {$request.weekdays=@()}
+    if ($Weekdays.Count) {$request.weekdays=@($Weekdays | Sort-Object -Unique)}
     if ($request.mode -ne 'inspect') { $report=Invoke-SetupRequest $exe $request $work }
     if ($EnableWake) {
         $changes=$report.changes
@@ -158,7 +166,7 @@ try {
         if ($update.upgrade) {$next += @{actor='agent';action='review_update';id=$update.id;version=$update.latest.tag}}
     }
     if (!$Isolated -and $correct -and $Mode -ne 'RemoveWake' -and $report.enabled_count -and !$report.wake_matches) {
-        if (!$report.schedule.enabled) {$next += @{actor='user';action='confirm_schedule';time=$report.schedule.time_hhmm}}
+        if (!$report.schedule.enabled) {$next += @{actor='user';action='choose_run_mode';options=@('manual','daily','weekly')}}
         elseif (!$report.wake) {$next += @{actor='agent';action='inspect_scheduler'}}
         elseif ($report.wake.exists -and !$report.wake.current_install) {$next += @{actor='user';action='confirm_wake_replacement'}}
         else {$next += @{actor='windows';action='authorize_wake'}}
