@@ -18,7 +18,7 @@ param(
     [switch]$Daily, [ValidateRange(1,7)][int[]]$Weekdays=@(),
     [ValidatePattern('^([01][0-9]|2[0-3]):[0-5][0-9]$')][string]$Time,
     [switch]$InstallTools, [switch]$InstallDependencies, [switch]$Upgrade, [switch]$AppOnly,
-    [switch]$Append, [switch]$EnableWake, [switch]$ReplaceWake,
+    [switch]$Append, [switch]$EnableWake, [switch]$AllowElevatedWake, [switch]$ReplaceWake,
     [switch]$OpenGuide, [switch]$Json, [switch]$Isolated
 )
 Set-StrictMode -Version Latest
@@ -30,6 +30,12 @@ $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.Window
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '请在普通用户终端运行，只有登记唤醒或安装运行库时才需要系统授权' }
 if (($InstallTools -or $InstallDependencies -or $Append -or $Upgrade -or $EnableWake -or $Ready.Count -or $Time) -and $Mode -ne 'Apply') {
     throw '安装、追加、确认启用和设定时间请使用 -Mode Apply'
+}
+if ($AllowElevatedWake -and !$EnableWake -and $Mode -ne 'Wake') {
+    throw '-AllowElevatedWake 只能配合 -EnableWake 或 -Mode Wake'
+}
+if ($AllowElevatedWake) {
+    Write-Warning '最高可用权限会应用到整条任务链及其脚本、前后置命令和清理操作。请仅使用可信目录与配置。'
 }
 if ($AppOnly -and ($Mode -ne 'Apply' -or $InstallTools -or $Append -or $Ready.Count -or $Time -or $EnableWake)) {
     throw '-AppOnly 只能在 Apply 时单独安装或升级链航，不能同时改任务或下载助手'
@@ -48,6 +54,7 @@ if (($Mode -in 'Wake','RemoveWake' -or $EnableWake) -and $env:CHAINPILOT_CONFIG_
 if ($OpenGuide -and ($Isolated -or $Mode -ne 'Apply')) {throw '从正式安装目录使用 -Mode Apply -OpenGuide'}
 if ($Mode -eq 'Update' -and !$Games.Count) {throw '请用 -Games 明确选择要更新的助手'}
 $InstallDir=Get-LocalDirectory $InstallDir
+if ([IO.File]::Exists($InstallDir)) {throw '-InstallDir 应指向本地目录，不能指向文件'}
 $exe=Join-Path $InstallDir 'chainpilot.exe'
 $tools=Join-Path $InstallDir 'assistants'
 $work=New-WorkDirectory ([IO.Path]::GetTempPath())
@@ -81,8 +88,11 @@ try {
         mode='inspect';roots=@($Roots);select=@($Games);games=$GamePaths;tools=$ToolPaths.Clone()
         ready=@();isolated=[bool]$Isolated;tool_root=$tools;replace_wake=[bool]$ReplaceWake
     }
+    if ($Mode -eq 'Doctor') { $request.check_status=$true }
     $report=Invoke-SetupRequest $exe $request $work
-    if ($report.version -ne $releaseVersion) {throw '链航部署接口版本不匹配'}
+    if ($report.version -ne $releaseVersion -or !$report.schedule.PSObject.Properties['allow_elevated']) {
+        throw '链航部署接口版本不匹配，请使用含管理员唤醒功能的新版便携包并加 -Upgrade 升级'
+    }
     if ($InstallTools -or $Mode -in 'CheckUpdates','Update') {
         foreach ($item in $report.items) {
             if (!$item.selected) {continue}
@@ -119,6 +129,7 @@ try {
     $request.ready=@($Ready)
     $request.append=[bool]$Append
     $request.enable_schedule=[bool]$EnableWake
+    if ($AllowElevatedWake) { $request.allow_elevated=$true }
     if ($Time) {$request.time=$Time}
     if ($Daily) {$request.weekdays=@()}
     if ($Weekdays.Count) {$request.weekdays=@($Weekdays | Sort-Object -Unique)}
@@ -159,6 +170,9 @@ try {
             'broken' {$next += @{actor='agent';action='review_paths';id=$id}}
         }
     }
+    foreach ($hint in $report.warnings) {
+        $next += @{actor='user';action='review_setup';hint=$hint}
+    }
     foreach ($issue in $report.diagnostics) {
         $next += @{actor='user';action='review_previous_run';step=$issue.step;reason=$issue.reason;hint=$issue.hint}
     }
@@ -193,6 +207,8 @@ try {
         if ($updates.Count) { $updates | Select-Object id,@{n='最新';e={$_.latest.tag}},upgrade | Format-Table | Out-Host }
         if ($report.missing_steps.Count) {Write-Warning ('路径失效的步骤序号 '+($report.missing_steps -join ', '))}
         foreach ($issue in $report.diagnostics) {Write-Warning ("第 $($issue.step) 步 · $($issue.hint)")}
+        foreach ($hint in $report.warnings) {Write-Warning $hint}
+        if ($report.wake -and $report.wake.exists) {Write-Host "Windows 唤醒权限 $($report.wake.run_level)"}
         if ($report.wake_error) {Write-Warning $report.wake_error}
         if ($report.wake_matches) {Write-Host "Windows 已登记，开跑时间为北京时间 $($report.schedule.time_hhmm)"} else {Write-Host '尚未确认 Windows 自动启动。请在新手指引中核对。'}
         foreach ($problem in $errors) {Write-Warning ($problem.id+' · '+$problem.message)}

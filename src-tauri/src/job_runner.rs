@@ -102,6 +102,7 @@ pub(crate) fn resolve(program: &str, cwd: Option<&Path>) -> io::Result<PathBuf> 
 pub enum Invocation<'a> {
     Direct(&'a str, &'a [String]),
     Shell(&'a str),
+    Status(&'a str),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -309,10 +310,32 @@ pub fn run(
     cancel: &AtomicBool,
     emit: impl Fn(&str, &str) + Sync,
 ) -> io::Result<Outcome> {
+    run_observed(
+        invocation,
+        cwd,
+        timeout,
+        detached_children,
+        cancel,
+        emit,
+        || {},
+    )
+}
+
+pub fn run_observed(
+    invocation: Invocation<'_>,
+    cwd: Option<&Path>,
+    timeout: Duration,
+    detached_children: bool,
+    cancel: &AtomicBool,
+    emit: impl Fn(&str, &str) + Sync,
+    before_kill: impl FnOnce(),
+) -> io::Result<Outcome> {
     if cancel.load(Ordering::Acquire) {
         return Ok(Outcome::Aborted);
     }
+    let hidden = matches!(invocation, Invocation::Status(_));
     let (program, args) = match invocation {
+        Invocation::Status(program) => (resolve(program, cwd)?, "--status".into()),
         Invocation::Direct(program, args) => (
             resolve(program, cwd)?,
             args.iter()
@@ -346,6 +369,9 @@ pub fn run(
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    if hidden {
+        startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+    } // wShowWindow = SW_HIDE
     [
         startup.StartupInfo.hStdInput,
         startup.StartupInfo.hStdOutput,
@@ -418,6 +444,9 @@ pub fn run(
                 }
             }
         })();
+        if !matches!(result, Ok(Outcome::Exit(_))) {
+            before_kill();
+        }
         let result = result.and_then(|outcome| {
             if detached_children
                 && matches!(outcome, Outcome::Timeout | Outcome::Aborted)
@@ -482,7 +511,8 @@ pub(crate) mod tests {
     fn tree_test(abort: bool, detached_children: bool) {
         let handles = Mutex::new(Vec::new());
         let cancel = AtomicBool::new(false);
-        let result = run(Invocation::Direct(&powershell(), &[
+        let mut captured = false;
+        let result = run_observed(Invocation::Direct(&powershell(), &[
             "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(),
             "$p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -NoNewWindow -PassThru; Write-Output ('tree:'+$PID+':'+$p.Id); Start-Sleep -Seconds 120".into(),
         ]), None, Duration::from_secs(8), detached_children, &cancel, |_, line| {
@@ -494,7 +524,13 @@ pub(crate) mod tests {
                 }
                 if abort { cancel.store(true, Ordering::Release); }
             }
+        }, || {
+            let handles = handles.lock().unwrap();
+            assert_eq!(handles.len(), 2);
+            assert!(handles.iter().all(|h|unsafe{WaitForSingleObject(h.as_raw_handle(),0)} == WAIT_TIMEOUT));
+            captured = true;
         }).unwrap();
+        assert!(captured);
         assert_eq!(
             result,
             if abort {

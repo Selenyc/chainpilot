@@ -210,7 +210,7 @@ function App() {
       {state && page === 'guide' && <Guide state={state} pending={pending} save={save}
         run={run} home={() => { setPage('today'); window.scrollTo(0, 0) }}
         settings={section => { setGuideSection(section ?? ''); setPage('settings') }} tasks={() => setPage('tasks')} report={report} />}
-      {state && page === 'today' && (!state.config.steps.length || state.config.steps.some(step => step.setup_game)) &&
+      {state && page === 'today' &&
         <button className="guide-entry panel" onClick={() => setPage('guide')}>
           <Icon name="target" /><strong>{state.config.steps.length ? '游戏配置与试跑' : '首次使用链航'}</strong>
           <span>查看进度，继续上次配置或检查运行方式</span><b>打开新手指引 →</b>

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { call } from './api.ts'
 import { actionLabel } from './model.ts'
-import { checklist, trialPassed, activateDetected, addDetected, guideLabels, wakeDetails } from './guide-model.ts'
+import { checklist, trialPassed, activateDetected, addDetected, guideLabels, elevationLabel, elevationRisk, wakeDetails, wakeLevel } from './guide-model.ts'
 import type { GuideMarks, GuideReport, GuideItem, SetupDiagnostic } from './guide-model.ts'
 import type { Config, Snapshot, WakeTaskStatus } from './model.ts'
 import type { Run } from './dashboard.tsx'
-import { dateTime, Dialog, errorText, Icon, week } from './ui.tsx'
+import { dateTime, Dialog, errorText, Icon, Switch, week } from './ui.tsx'
 
-type Confirm = { type: 'trial' | 'enable'; item: GuideItem } | { type: 'wake' }
+type Confirm = { type: 'trial' | 'enable'; item: GuideItem; stepId: string } | { type: 'wake' }
 type Props = {
   state: Snapshot
   pending: boolean
@@ -25,7 +25,7 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
   const [chosenTime, setChosenTime] = useState('')
   const [selectedDays, setSelectedDays] = useState<number[]>([])
   const schedule = saved.enabled ? saved : {
-    enabled: false, time_hhmm: chosenTime, weekdays: frequency === 'weekly' ? selectedDays : [],
+    allow_elevated: saved.allow_elevated, enabled: false, time_hhmm: chosenTime, weekdays: frequency === 'weekly' ? selectedDays : [],
   }
   const ready = saved.enabled || !!(chosenTime && (frequency === 'daily' || (frequency === 'weekly' && selectedDays.length)))
   const [scanResult, setScan] = useState<GuideReport | null>(null)
@@ -49,8 +49,8 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
   const revision = useRef(0)
   const enabled = steps.filter(step => step.enabled).length
   const busy = pending || working || state.running || !!state.countdown
-  const { time, matches } = wakeDetails(schedule, wake)
-  const changed = JSON.stringify(steps)
+  const { time, matches, mismatch } = wakeDetails(schedule, wake)
+  const changed = JSON.stringify([steps, saved])
   const refresh = useCallback(async () => {
     const ticket = ++revision.current
     setLoading(true)
@@ -75,14 +75,14 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
     setConfirm(null)
     if (busy) return
     if (action.type === 'trial') {
-      const game = games.find(g => g.item?.id === action.item.id)
+      const game = games.find(g => g.step.id === action.stepId)
       if (!game?.path || !game.login || !game.tasks) return
       game.update({ verified: false, baseline: game.last?.id ?? '' })
       run('single', game.step.id)
       return
     }
     if (action.type === 'enable') {
-      if (!games.some(g => g.item?.id === action.item.id && g.tested && g.path)) return
+      if (!games.some(g => g.step.id === action.stepId && g.tested && g.path)) return
       await save(c => activateDetected(c, action.item), '已启用此步骤')
       return
     }
@@ -96,8 +96,8 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
   }
 
   const games = steps.flatMap((step, index) => {
-    if (!step.setup_game) return []
-    const item = items.find(i => 'cp.' + i.id === step.id)
+    const item = items.find(i => i.step_ids.includes(step.id))
+    if (!item) return []
     const key = scanResult?.keys.steps[step.id]
     if (!key) return []
     const mark = marks.games?.[key] ?? {}
@@ -105,13 +105,14 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
     const last = state.latest_step_runs.find(r => r.steps.some(s => s.id === step.id))
     const result = last?.steps.find(s => s.id === step.id)
     const passed = trialPassed(mark, last?.id, result?.status) && (last?.trigger === 'single' || !!mark.verified)
-    const path = !!item && ['pending', 'enabled'].includes(item.state) && !scanResult?.missing.includes(index + 1)
+    const path = (item.state === 'existing' || !step.setup_game || ['pending', 'enabled'].includes(item.state)) && !scanResult?.missing.includes(index + 1)
     return [{ step, item, mark, update, path, last, passed, login: !!mark.login, tasks: !!mark.tasks,
       tested: passed && !!mark.verified, enabled: step.enabled, skipped: !step.enabled && (!!mark.skip || !!item?.interactive_only) }]
   })
   const selected = games.filter(g => !g.skipped)
-  const progress = checklist(selected, !!marks.environment, saved.enabled || !!marks.manual)
   const broken = steps.filter((s, i) => s.enabled && scanResult?.missing.includes(i + 1))
+  const requiresAdmin = games.some(g => g.enabled && g.item.requires_admin)
+  const progress = checklist(selected, !!marks.environment, requiresAdmin ? saved.allow_elevated && matches : saved.enabled || !!marks.manual)
   const readyToRun = !loading && progress.complete && !broken.length && !selected.some(g => g.item?.interactive_only) && !!scanResult
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ block: 'start' })
   const found = items.filter(i => i.state !== 'missing_game')
@@ -142,6 +143,12 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
         <div><h2>1　核对游戏和助手</h2><p>只检查已知位置。添加的步骤默认停用，现有任务不变。</p></div>
         <button onClick={() => void refresh()} disabled={loading || busy}><Icon name="refresh" />{loading ? '正在检查' : '重新检查'}</button>
       </header>
+      <div className="setting-row">
+        <div>{elevationLabel}<small>{elevationRisk} 此开关立即保存，仍需在第 3 步登记。</small></div>
+        <Switch label={elevationLabel} checked={saved.allow_elevated} disabled={loading || busy}
+          set={allow_elevated => void save(c => ({ ...c, schedule: { ...c.schedule, allow_elevated } }), '权限选择已保存，请核对 Windows 唤醒').catch(report)} />
+      </div>
+      {scanResult?.warnings.map((hint, i) => <p role="alert" key={i}>{hint}</p>)}
       {problem && <p role="alert">{problem}</p>}
       {!loading && !found.length && <p>没有找到支持的游戏。可以让 Agent 指定安装目录，或直接编排自己的程序。</p>}
       {found.map(item => <div key={item.id} className="guide-row">
@@ -149,7 +156,7 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
           <div><strong>{item.name}</strong> <span>{item.tool}</span>
             <small className={'tag ' + (item.state === 'enabled' ? 'guide-good' : '')}>{item.interactive_only && item.state === 'pending' ? '需现场授权' : guideLabels[item.state]}</small></div>
           {item.state !== 'existing' && <p>{item.hint}</p>}
-          {item.interactive_only && item.state !== 'existing' && <p>当前入口每次需要在场授权，不能直接加入后台定时。</p>}
+          {item.requires_admin && <p>{item.interactive_only ? '定时需要管理员权限，请先开启上方开关。' : '需管理员权限，请在第 3 步登记 Windows 唤醒。'}</p>}
           {item.state === 'existing' ? <p>已保留原有入口，不会重复添加。</p> :
             <details><summary>查看识别到的路径</summary>
               {[...item.games, ...item.tools].map(p => <code key={p}>{p}</code>)}
@@ -185,11 +192,12 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
         if (!item || !game.path || (mark.skip && !step.enabled)) return <div className="guide-row" key={step.id}>
           <strong>{step.name} · {mark.skip && !step.enabled ? '已跳过' : '请核对游戏和助手目录'}</strong>
           <div className="actions">{skip}<button onClick={() => jump('games')}>查看路径</button></div></div>
-        const stepId = 'cp.' + item.id
+        const stepId = step.id
         const latest = state.latest_step_runs.flatMap(r => r.steps).find(s => s.id === stepId)
         return <div className="guide-row guide-trial" key={stepId}>
           <div className="actions"><strong>{item.tool}</strong>
-            <button onClick={() => void call('open_setup_location', { id: item.id, website: false }).catch(report)}>打开助手目录</button>
+            {item.state === 'existing' ? <button onClick={tasks}>核对手工步骤</button> :
+              <button onClick={() => void call('open_setup_location', { id: item.id, website: false }).catch(report)}>打开助手目录</button>}
             {skip}</div>
           <p>{item.hint} 在助手里选好要执行的日常任务，保存后关闭助手再试跑。</p>
           <div className="actions">{(['login', 'tasks'] as const).map(key => <label key={key}>
@@ -197,15 +205,15 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
               update({ [key]: e.target.checked, baseline: last?.id ?? '', verified: false })} />
             {key === 'login' ? '已登录正确账号' : '已选好助手任务'}</label>)}</div>
           <div><strong>{item.name}</strong>
-            <p>{state.current_step === stepId ? '正在执行' : latest ? latest.status === 'succeeded' ? '上次进程正常退出，请核对游戏内结果。' :
+            <p>{state.run_progress?.step_id === stepId ? '正在执行' : latest ? latest.status === 'succeeded' ? '上次进程正常退出，请核对游戏内结果。' :
               latest.error || '上次未完成，请检查实时日志。' : '还没有运行记录'}</p></div>
           <div className="actions">
             {passed && <label><input type="checkbox" checked={!!mark.verified} disabled={busy || loading}
               onChange={e => update({ verified: e.target.checked })} />已核对游戏内结果</label>}
             {latest && !passed && <button onClick={() => settings('运行环境')}>核对环境</button>}
-            <button disabled={busy || loading || !mark.login || !mark.tasks} onClick={() => setConfirm({ type: 'trial', item })}><Icon name="play" />单步试跑</button>
-            {item.interactive_only ? <span className="tag">仅现场试跑</span> : item.state === 'pending' ? <button className="primary" disabled={busy || loading || !game.tested}
-              onClick={() => setConfirm({ type: 'enable', item })}>确认并启用</button> : <span className="tag guide-good">已启用</span>}
+            <button disabled={busy || loading || !mark.login || !mark.tasks} onClick={() => setConfirm({ type: 'trial', item, stepId })}><Icon name="play" />单步试跑</button>
+            {item.interactive_only ? <span className="tag">仅现场试跑</span> : !step.enabled && (!step.setup_game || item.state === 'existing') ? <button onClick={tasks}>去任务链核对并启用</button> : item.state === 'pending' ? <button className="primary" disabled={busy || loading || !game.tested}
+              onClick={() => setConfirm({ type: 'enable', item, stepId })}>确认并启用</button> : <span className="tag guide-good">已启用</span>}
           </div>
         </div>
       })}
@@ -215,6 +223,8 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
     <section id="mode" className="panel guide-card">
       <header><div><h2>3　选择运行方式</h2><p>{saved.enabled ? '已使用保存的定时设置。' : '现在只手动运行。需要自动运行时，再选择时间和运行日。'}游戏操作通常需要登录并解锁桌面。</p></div>
         <button onClick={() => settings('定时调度与休眠唤醒')}>更多定时设置</button></header>
+      <p>Windows 唤醒权限 · {wakeLevel(wake)}{mismatch && '，与设置不一致，请重新登记。'}</p>
+      {requiresAdmin && !matches && <p role="alert">需提权游戏不能靠普通托盘定时运行，请保存管理员权限并登记 Windows 唤醒。</p>}
       {!saved.enabled && <div className="guide-options">
         <label className="field">运行时间（北京时间）
           <input type="time" value={chosenTime} onChange={e => setChosenTime(e.target.value)} />
@@ -233,7 +243,7 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
         <button disabled={!scanResult || loading || busy} onClick={() => {
           setChosenTime(''); setSelectedDays([]); setFrequency(''); remember({ manual: true })
         }}>{marks.manual ? '已选择手动运行' : '保留手动运行'}</button>
-        <button disabled={!ready || !enabled || busy || loading} onClick={() => void save(c => ({
+        <button disabled={!ready || !enabled || busy || loading || requiresAdmin} onClick={() => void save(c => ({
           ...c, schedule: { ...schedule, enabled: true },
         }), '已保存应用内定时，请保持链航运行').catch(report)}>仅保存应用内定时</button>
       </div>}
@@ -241,7 +251,7 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
         {ready ? <div><small>{days} · 北京时间</small>
           <strong>{schedule.time_hhmm === '00:00' && '前一天 '}{time} 静默启动　→　{schedule.time_hhmm} 开跑</strong>
           <p>{matches ? '已登记。后台任务和倒计时结束后自动退出。' : schedule.enabled ? '软件内定时已开，Windows 自动启动尚未确认。' : '尚未打开定时。授权前将先保存定时设置。'}</p></div> : <span>选好时间和运行日后，可以申请 Windows 自动启动。</span>}
-        <button className={matches ? '' : 'primary'} disabled={!ready || busy || loading || !enabled || matches || !wake}
+        <button className={matches ? '' : 'primary'} disabled={!ready || busy || loading || !enabled || matches || !wake || (requiresAdmin && !saved.allow_elevated)}
           onClick={() => setConfirm({ type: 'wake' })}><Icon name={matches ? 'check' : 'shield'} />
           {working ? '等待系统确认' : matches ? '已授权' : '授权自动启动'}</button>
       </div>
@@ -253,7 +263,7 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
           <div><strong>{title}</strong><p>{marks[key] ? '已跳过本项提醒' : key === 'notification' ?
             [state.config.notification.desktop_enabled && '桌面通知', state.config.notification.webhook_url && 'Webhook'].filter(Boolean).join('、') || '未开启'
             : key === 'finish' ? '结束后 · ' + actionLabel[state.config.post_action.action] :
-            matches ? '已授权' : '未确认自动启动，应用内定时需要保持链航运行'}</p></div>
+            matches ? '已授权' : requiresAdmin ? '需登记管理员唤醒' : '未确认自动启动，应用内定时需要保持链航运行'}</p></div>
           <div className="actions">{!marks[key] && <button onClick={() => key === 'wake' ? jump('mode') : settings(title)}>设置</button>}
             <button disabled={busy || loading || !scanResult} onClick={() => remember({ [key]: !marks[key] })}>
               {marks[key] ? '已跳过 · 恢复' : '跳过'}</button></div>
@@ -267,7 +277,7 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
         <p>整链包含所有已启用的步骤，包括手工添加的步骤。{summary}</p>
         {saved.enabled && <p>{matches ? 'Windows 自动启动已确认。' : '请保持链航运行，或返回上方申请 Windows 自动启动。'}</p>}
         <div className="actions">
-          <button className="primary" disabled={busy || loading} onClick={() => setReview(signature)}>立即运行一次</button>
+          {!requiresAdmin && <button className="primary" disabled={busy || loading} onClick={() => setReview(signature)}>立即运行一次</button>}
           {saved.enabled && <button onClick={home}>等待定时运行</button>}
           <button onClick={home}>暂不运行</button>
         </div>
@@ -287,12 +297,12 @@ export function Guide({ state, pending, save, run, settings, home, tasks, report
     {confirm && <Dialog title={confirm.type === 'wake' ? '确认 Windows 唤醒' : confirm.type === 'trial' ? '试跑 ' + confirm.item.name : '启用 ' + confirm.item.name} close={() => setConfirm(null)}>
       <div className="dialog-content">
         {confirm.type === 'wake' ? <>
-          <p>保存{days}北京时间 {schedule.time_hhmm} 的定时，提前一分钟以普通权限启动。请在 Windows 弹窗中确认。取消授权后，软件内定时仍会保留。</p>
+          <p>保存{days}北京时间 {schedule.time_hhmm} 的定时，提前一分钟以{saved.allow_elevated ? '最高可用权限运行整条链' : '普通权限启动'}。请在 Windows 弹窗中确认。取消授权后，软件内定时仍会保留。</p>
           {wake?.exists && !wake.current_install && <p>已有任务指向其他程序或账户，确认后会改为当前安装位置。</p>}
         </> : confirm.type === 'trial' ? <>
-          {confirm.item.interactive_only && <p>此入口每次运行都需要管理员确认。只授权这一次，请核对下方路径。中止或超时只会停止等待，需自行关闭助手。</p>}
+          {confirm.item.requires_admin && <p>本次试跑可能请求管理员确认。请核对下方路径。中止或超时只会停止等待，需自行关闭助手。</p>}
           <p>会启动真实助手，可能操作键鼠或弹出系统授权。请先保存手头工作，确认助手设置和游戏账号。</p>
-          <code>{steps.find(s => s.id === 'cp.' + confirm.item.id)?.command}</code>
+          <code>{steps.find(s => s.id === confirm.stepId)?.command}</code>
         </> : <p>请确认你已核对游戏账号，助手能够独立完成任务并退出，无需在运行时点确认。启用后它会参加下一次整链运行。</p>}
         <div className="actions"><button onClick={() => setConfirm(null)}>取消</button>
           <button className="primary" disabled={busy || loading} onClick={() => void accept(confirm).catch(report)}>

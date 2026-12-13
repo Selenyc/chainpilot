@@ -37,7 +37,8 @@ use windows::{
             Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
             TaskScheduler::{
                 IDailyTrigger, IExecAction, ITaskService, IWeeklyTrigger, TaskScheduler,
-                TASK_INSTANCES_IGNORE_NEW, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_LUA,
+                TASK_INSTANCES_IGNORE_NEW, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_HIGHEST,
+                TASK_RUNLEVEL_LUA,
             },
             Variant::{VariantTimeToSystemTime, VARIANT},
         },
@@ -80,15 +81,25 @@ pub struct WakeTaskStatus {
     pub current_install: bool,
     enabled: bool,
     wake_to_run: bool,
+    pub run_level: Option<&'static str>,
     requires_update: bool,
     time: Option<String>,
     days_of_week: Vec<u8>,
     next_run: Option<NaiveDateTime>,
 }
 
+pub fn wake_level(elevated: bool) -> &'static str {
+    if elevated {
+        "HighestAvailable"
+    } else {
+        "LeastPrivilege"
+    }
+}
+
 impl WakeTaskStatus {
-    pub fn matches(&self, time: &str, days: &[u8]) -> bool {
+    pub fn matches(&self, time: &str, days: &[u8], elevated: bool) -> bool {
         self.exists
+            && self.run_level == Some(wake_level(elevated))
             && self.enabled
             && self.wake_to_run
             && self.current_install
@@ -168,11 +179,15 @@ pub fn get_wake_task_status() -> Result<WakeTaskStatus> {
                 exists: true,
                 enabled: task.Enabled()?.0 != 0,
                 wake_to_run: wake.0 != 0,
+                run_level: match run_level {
+                    TASK_RUNLEVEL_LUA => Some(wake_level(false)),
+                    TASK_RUNLEVEL_HIGHEST => Some(wake_level(true)),
+                    _ => None,
+                },
                 requires_update: !valid_args
                     || !current_install
                     || late.0 != 0
                     || logon != TASK_LOGON_INTERACTIVE_TOKEN
-                    || run_level != TASK_RUNLEVEL_LUA
                     || instances != TASK_INSTANCES_IGNORE_NEW,
                 next_run: task.NextRunTime().ok().and_then(task_date),
                 ..Default::default()
@@ -280,6 +295,7 @@ fn wake_task_xml(
     date: NaiveDate,
     exe: &Path,
     sid: &str,
+    elevated: bool,
 ) -> Result<String> {
     if time.len() != 5 || NaiveTime::parse_from_str(time, "%H:%M").is_err() {
         return Err("唤醒时间须使用 HH:MM".into());
@@ -311,6 +327,7 @@ fn wake_task_xml(
     let command = path_text(exe)?;
     let directory = path_text(exe.parent().ok_or("缺少程序目录")?)?;
     let sid = xml_text(sid);
+    let level = wake_level(elevated);
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -319,7 +336,7 @@ fn wake_task_xml(
     <StartBoundary>{date}T{time}:00+08:00</StartBoundary><Enabled>true</Enabled>{schedule}
   </CalendarTrigger></Triggers>
   <Principals><Principal id="User">
-    <UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>
+    <UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>{level}</RunLevel>
   </Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -396,10 +413,11 @@ pub fn register_wake_task(
     time: &str,
     days: &[u8],
     replace_existing: bool,
+    elevated: bool,
 ) -> Result<WakeTaskStatus> {
     let _edit = WAKE_TASK_EDIT.lock().unwrap();
     let status = get_wake_task_status()?;
-    if status.matches(time, days) {
+    if status.matches(time, days, elevated) {
         return Ok(status);
     }
     if status.exists && !status.current_install && !replace_existing {
@@ -412,6 +430,7 @@ pub fn register_wake_task(
         crate::scheduler::beijing_now().date_naive(),
         &exe,
         &current_user_sid()?,
+        elevated,
     )?;
     let bytes: Vec<u8> = std::iter::once(0xfeff)
         .chain(xml.encode_utf16())
@@ -448,7 +467,7 @@ pub fn register_wake_task(
     drop(locked);
     temp.close().map_err(|err| err.to_string())?;
     let status = get_wake_task_status()?;
-    if !status.matches(time, days) {
+    if !status.matches(time, days, elevated) {
         return Err("计划任务的实际设置与提交的时间、唤醒规则或运行权限不符".into());
     }
     Ok(status)
@@ -471,13 +490,17 @@ pub fn remove_wake_task() -> Result<WakeTaskStatus> {
     Ok(status)
 }
 
-fn request_uac(program: &Path, parameters: &str, visible: bool) -> io::Result<OwnedHandle> {
+fn request_uac(
+    program: &Path,
+    parameters: &str,
+    visible: bool,
+    cwd: Option<&Path>,
+) -> io::Result<OwnedHandle> {
     let _com = ComApartment::enter().map_err(io::Error::other)?;
     let verb = wide("runas");
     let file = wide(program);
     let directory = wide(
-        program
-            .parent()
+        cwd.or_else(|| program.parent())
             .ok_or_else(|| io::Error::other("缺少程序目录"))?,
     );
     let arguments = wide(parameters);
@@ -517,7 +540,12 @@ pub fn interactive_trial(
         .map(|arg| quote_arg(arg))
         .collect::<Vec<_>>()
         .join(" ");
-    let process = request_uac(Path::new(&step.command), &args, true)?;
+    let process = request_uac(
+        Path::new(&step.command),
+        &args,
+        true,
+        step.working_dir.as_deref().map(Path::new),
+    )?;
     let start = std::time::Instant::now();
     loop {
         match unsafe { WaitForSingleObject(process.as_raw_handle(), 250) } {
@@ -539,7 +567,7 @@ pub fn interactive_trial(
 }
 
 fn elevated_schtasks(parameters: &str) -> Result<()> {
-    let process = request_uac(&system_program("schtasks.exe"), parameters, false)
+    let process = request_uac(&system_program("schtasks.exe"), parameters, false, None)
         .map_err(|e| format!("无法完成 Windows 授权：{e}"))?;
     match unsafe { WaitForSingleObject(process.as_raw_handle(), 60_000) } {
         WAIT_OBJECT_0 => (),
@@ -809,7 +837,12 @@ pub fn cleanup(names: &[String], emit: impl Fn(&str)) {
                         pid,
                     )
                 };
-                if !handle.is_null() {
+                if handle.is_null() {
+                    let error = io::Error::last_os_error();
+                    emit(&format!(
+                        "清理 {name}（PID {pid}）失败：OpenProcess {error}"
+                    ));
+                } else {
                     let process = unsafe { OwnedHandle::from_raw_handle(handle) };
                     let mut critical = 1;
                     let mut image = [0u16; 32768];
@@ -984,7 +1017,7 @@ mod tests {
     fn wake_task_xml_escapes_paths_and_uses_windows_weekday_mask() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
         let exe = Path::new(r"C:\Games & Tools'\链航\chainpilot.exe");
-        let xml = wake_task_xml("05:30", &[1, 3, 7, 3], date, exe, "S-1-5-21-1000").unwrap();
+        let xml = wake_task_xml("05:30", &[1, 3, 7, 3], date, exe, "S-1-5-21-1000", false).unwrap();
         assert_eq!(weekday_mask(&[1, 3, 7, 3]).unwrap(), 0b0001011);
         assert_eq!(weekday_mask(&[1, 2, 3, 4, 5, 6, 7]).unwrap(), 0b1111111);
         assert!(xml.contains("<WakeToRun>true</WakeToRun>"));
@@ -997,17 +1030,25 @@ mod tests {
         );
         assert!(xml.contains("<Arguments>--auto-wake</Arguments>"));
         assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));
-        assert!(wake_task_xml("05:30", &[], date, exe, "sid")
+        assert!(wake_task_xml("05:30", &[], date, exe, "sid", false)
             .unwrap()
             .contains("<DaysInterval>1</DaysInterval>"));
-        assert!(wake_task_xml("25:00", &[], date, exe, "sid").is_err());
-        assert!(wake_task_xml("05:30", &[0, 8], date, exe, "sid").is_err());
+        assert!(wake_task_xml("25:00", &[], date, exe, "sid", false).is_err());
+        assert!(wake_task_xml("05:30", &[0, 8], date, exe, "sid", false).is_err());
     }
 
     #[test]
     fn midnight_wakes_on_previous_weekday() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
-        let xml = wake_task_xml("00:00", &[1, 7], date, Path::new(r"C:\app.exe"), "sid").unwrap();
+        let xml = wake_task_xml(
+            "00:00",
+            &[1, 7],
+            date,
+            Path::new(r"C:\app.exe"),
+            "sid",
+            false,
+        )
+        .unwrap();
         assert!(xml.contains("2026-12-06T23:59:00+08:00"));
         assert!(xml.contains("<DaysOfWeek><Sunday/><Saturday/></DaysOfWeek>"));
     }
@@ -1016,8 +1057,22 @@ mod tests {
     fn wake_task_xml_uses_least_privilege_and_ignores_duplicates() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
         let exe = Path::new(r"C:\ChainPilot\chainpilot.exe");
-        let xml = wake_task_xml("05:30", &[], date, exe, "sid").unwrap();
+        let xml = wake_task_xml("05:30", &[], date, exe, "sid", false).unwrap();
         assert!(xml.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        let elevated = wake_task_xml("05:30", &[], date, exe, "sid", true).unwrap();
+        assert!(elevated.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        let task = WakeTaskStatus {
+            exists: true,
+            enabled: true,
+            current_install: true,
+            wake_to_run: true,
+            run_level: Some("HighestAvailable"),
+            time: Some("05:29".into()),
+            next_run: date.and_hms_opt(5, 29, 0),
+            ..Default::default()
+        };
+        assert!(task.matches("05:30", &[], true));
+        assert!(!task.matches("05:30", &[], false));
         assert!(xml.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
     }
     use super::*;

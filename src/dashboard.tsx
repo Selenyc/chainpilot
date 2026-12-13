@@ -1,4 +1,7 @@
-import { useMemo } from 'react'
+import { call } from './api.ts'
+import { readiness, wakeLevel } from './guide-model.ts'
+import type { DashboardHealth } from './guide-model.ts'
+import { useEffect, useState, useMemo } from 'react'
 import { duration, groupSteps, beijingDateKey, statusLabel, summarizeToday } from './model.ts'
 import type { MatrixCell, Snapshot, Trigger } from './model.ts'
 import { accentStyle, Badge, Empty, Icon, StepAvatar } from './ui.tsx'
@@ -8,6 +11,7 @@ export type Inspect = (cell: MatrixCell, name: string) => void
 const fullDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Shanghai' })
 const metrics = [
   { key: 'success', label: '成功', icon: 'check', tone: 'succeeded' },
+  { key: 'warning', label: '有警告', icon: 'failure', tone: 'warning' },
   { key: 'failure', label: '失败', icon: 'failure', tone: 'failed', title: '含失败和超时的步骤' },
   { key: 'waiting', label: '待跑', icon: 'clock', tone: 'running' },
   { key: 'running', label: '运行中', icon: 'play', tone: 'running' },
@@ -21,6 +25,20 @@ export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
   const date = new Date(now)
   const today = beijingDateKey(date)
   const { config, latest_step_runs: history, run_progress: progress } = state
+  const [health, setHealth] = useState<DashboardHealth | null>(null)
+  const [unavailable, setUnavailable] = useState(false)
+  const revision = JSON.stringify([config.schedule, config.steps, state.history[0]?.id])
+  useEffect(() => {
+    let active = true
+    const refresh = () => void call('dashboard_health').then(value => {
+      if (active) { setHealth(value); setUnavailable(false) }
+    }).catch(() => { if (active) { setHealth(null); setUnavailable(true) } })
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => { active = false; window.removeEventListener('focus', refresh) }
+  }, [revision])
+  const healthSummary = health && readiness(config, health)
+  const fallback = unavailable ? '读取失败' : '检查中'
   const activeId = progress?.step_id ?? null
   const summary = useMemo(() => summarizeToday(config.steps, history, today, activeId),
     [config.steps, history, today, activeId])
@@ -29,7 +47,7 @@ export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
   const end = config.steps.reduce((last, step, index) => step.enabled ? index + 1 : last, 0)
   const resumable = new Set(config.steps.slice(0, end).map(step => step.id))
   const locked = pending || state.running || !!state.countdown
-  const processed = summary.counts.success + summary.counts.failure + summary.counts.aborted
+  const processed = summary.counts.success + summary.counts.warning + summary.counts.failure + summary.counts.aborted
   const completed = progress?.completed ?? processed
   const total = progress?.total ?? enabled
   const elapsed = progress ? Math.max(0, now - Date.parse(progress.started_at)) : 0
@@ -38,10 +56,21 @@ export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
     : progress?.completed ? '正在收尾' : '正在准备运行'
 
   return <>
+    <section className="panel environment-status" aria-label="定时体检">
+      <div className="status-grid">
+        <div className="hardware-tile"><span>定时状态</span><strong>{healthSummary?.timer ?? fallback}</strong></div>
+        <div className="hardware-tile"><span>Windows 唤醒权限等级</span><strong>{health ? wakeLevel(health.wake) : fallback}</strong></div>
+        <div className="hardware-tile" title="按已启用、路径有效、最近无报错和 Windows 登记匹配估算，仍需试跑核实">
+          <span>可无人值守游戏数</span><strong>{healthSummary?.count ?? fallback}</strong></div>
+        <div className="hardware-tile"><span>待处理问题</span><strong>{healthSummary?.problems.length ?? fallback}</strong></div>
+      </div>
+      {!!healthSummary?.problems.length && <details><summary>查看问题和处理建议</summary>
+        {healthSummary.problems.map(problem => <p key={problem}>{problem}</p>)}</details>}
+    </section>
     <section className="panel hero" aria-label="今日总览">
       <div className="hero-body">
         <div>
-          <div className="date-line"><Icon name="calendar" /> <time dateTime={today}>{fullDate.format(date)}</time></div>
+          <div className="date-line"><Icon name="calendar" /> <time dateTime={today}>{fullDate.format(date)}</time> · 北京时间 UTC+8</div>
           <h2>今日总览</h2>
           <div className="metrics">{metrics.map(metric => <div key={metric.key} className="metric" title={'title' in metric ? metric.title : undefined}>
             <span className={`metric-label tone-${metric.tone}`}><Icon name={metric.icon} size={15} />{metric.label}</span>
@@ -56,11 +85,11 @@ export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
             : <button className="primary" disabled={locked || !enabled} onClick={() => run('manual')}>
               <Icon name="play" />一键运行全部
             </button>}
-          <button disabled={locked || !summary.resumeId} onClick={() => run('resume', summary.resumeId ?? undefined)}
+          <button disabled={locked || !summary.resumeId} onClick={() => run('unfinished')}
             aria-describedby="resume-hint">
             <Icon name="resume" />继续未完成
           </button>
-          <small id="resume-hint">从首个未完成步骤开始，按任务链顺序继续运行。</small>
+          <small id="resume-hint">只跑今天尚未成功的启用步骤，包含有警告的步骤。</small>
         </div>
       </div>
       <div className="hero-footer">

@@ -6,6 +6,7 @@ import type {
 type LogLocation = { path: string | null; runId: string | null }
 
 interface Commands {
+  dashboard_health: [undefined, import('./guide-model.ts').DashboardHealth]
   launch_guide: [undefined, boolean]
   setup_guide: [undefined, import('./guide-model.ts').GuideReport]
   open_setup_location: [{ id: string; website: boolean }, void]

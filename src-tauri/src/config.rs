@@ -72,6 +72,8 @@ fn deserialize_steps<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ScheduleConfig {
+    #[serde(default)]
+    pub allow_elevated: bool,
     pub enabled: bool,
     pub time_hhmm: String,
     pub weekdays: Vec<u8>,
@@ -81,6 +83,7 @@ impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            allow_elevated: false,
             time_hhmm: "".into(),
             weekdays: vec![],
         }
@@ -341,6 +344,9 @@ mod tests {
         let config: Config = serde_json::from_value(legacy).unwrap();
         config.validate().unwrap();
         assert!(config.autostart);
+        assert!(!config.schedule.allow_elevated);
+        assert!(crate::scheduling_allowed(true, &config));
+        assert!(!crate::scheduling_allowed(false, &config));
         assert_eq!(config.ui.theme, "system");
         let env = &config.environment;
         assert!(

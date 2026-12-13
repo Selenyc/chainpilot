@@ -76,7 +76,7 @@ export function StepAvatar({ icon, avatarPath }: { icon?: string | null; avatarP
 }
 
 export const statusIcons: Record<StepStatus, IconName> = {
-  succeeded: 'check', failed: 'close', timed_out: 'clock', aborted: 'stop',
+  succeeded: 'check', warning: 'failure', failed: 'close', timed_out: 'clock', aborted: 'stop',
   running: 'play', waiting: 'minus', disabled: 'minus',
 }
 
@@ -133,5 +133,5 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-export const dateTime = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+export const dateTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
 export const week = ['一', '二', '三', '四', '五', '六', '日']

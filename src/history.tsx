@@ -8,7 +8,7 @@ import { accentStyle, Badge, dateTime, Dialog, Empty, errorText, Icon, StepAvata
 const ranges = [7, 14, 30]
 const dayFormatter = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', timeZone: 'UTC' })
 const phaseLabels: Record<string, string> = { pre: '前置', main: '主命令', post: '后置' }
-const legend: (RunStatus | 'waiting')[] = ['succeeded', 'failed', 'timed_out', 'aborted', 'waiting']
+const legend: (RunStatus | 'waiting')[] = ['succeeded', 'warning', 'failed', 'timed_out', 'aborted', 'waiting']
 
 export function History({ today, revision, records, inspect, openRun }: {
   today: string; revision: string; records: RunRecord[]; inspect: Inspect; openRun: (id: string) => void
@@ -88,7 +88,7 @@ export function History({ today, revision, records, inspect, openRun }: {
         : <div className="runs">{records.map(run => <details className="run-record" key={run.id}>
           <summary><Badge status={run.status} /><strong>{dateTime.format(new Date(run.started_at))}</strong>
             <span>{triggerLabel[run.trigger]}</span><span>{duration(run.duration_ms)}</span>
-            <small>成功 {run.succeeded} · 失败 {run.failed}</small><Icon name="chevron" /></summary>
+            <small>成功 {run.succeeded} · 失败 {run.failed} · 警告 {run.steps.filter(s => s.status === 'warning').length}</small><Icon name="chevron" /></summary>
           <div className="run-body">
             {run.error && <p className="error-text">{run.error}</p>}
             {run.steps.length > 0 && <div className="run-table-scroll"><table className="run-table">

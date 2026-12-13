@@ -1,6 +1,6 @@
 export type Action = 'none' | 'lock' | 'display_off' | 'sleep' | 'shutdown'
-export type Trigger = 'manual' | 'schedule' | 'single' | 'resume'
-export type RunStatus = 'succeeded' | 'failed' | 'timed_out' | 'aborted'
+export type Trigger = 'manual' | 'schedule' | 'single' | 'resume' | 'unfinished'
+export type RunStatus = 'succeeded' | 'warning' | 'failed' | 'timed_out' | 'aborted'
 export type Theme = 'system' | 'light' | 'dark'
 export type StepStatus = RunStatus | 'running' | 'waiting' | 'disabled'
 
@@ -35,7 +35,7 @@ export interface NotificationConfig {
 
 export interface Config {
   steps: Step[]
-  schedule: { enabled: boolean; time_hhmm: string; weekdays: number[] }
+  schedule: { enabled: boolean; allow_elevated: boolean; time_hhmm: string; weekdays: number[] }
   post_action: { action: Action; countdown_secs: number }
   notification: NotificationConfig
   autostart: boolean
@@ -137,6 +137,7 @@ export interface WakeTaskStatus {
   exists: boolean
   enabled: boolean
   wake_to_run: boolean
+  run_level: 'HighestAvailable' | 'LeastPrivilege' | null
   requires_update: boolean
   time: string | null
   days_of_week: number[]
@@ -156,13 +157,13 @@ export const actionLabel: Record<Action, string> = {
   none: '不执行', lock: '锁屏', display_off: '息屏', sleep: '休眠', shutdown: '关机',
 }
 export const statusLabel: Record<RunStatus, string> = {
-  succeeded: '成功', failed: '失败', timed_out: '超时', aborted: '已中止',
+  succeeded: '成功', warning: '有警告', failed: '失败', timed_out: '超时', aborted: '已中止',
 }
 export const stepStatusLabel: Record<StepStatus, string> = {
   ...statusLabel, running: '运行中', waiting: '待跑', disabled: '已停用',
 }
 export const triggerLabel: Record<Trigger, string> = {
-  manual: '手动', schedule: '定时', single: '单步试跑', resume: '指定步骤续跑',
+  manual: '手动', schedule: '定时', single: '单步试跑', resume: '指定步骤续跑', unfinished: '继续未完成',
 }
 
 export const defaultGroup = '默认分组'
@@ -309,7 +310,7 @@ export function summarizeToday(
       })
     }
   }
-  const counts = { success: 0, failure: 0, waiting: 0, running: 0, skipped: 0, aborted: 0 }
+  const counts = { success: 0, warning: 0, failure: 0, waiting: 0, running: 0, skipped: 0, aborted: 0 }
   let resumeId: string | null = null
   const rows = steps.map(step => {
     const last = latest.get(step.id)

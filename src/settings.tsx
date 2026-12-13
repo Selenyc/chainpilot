@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { wakeDetails } from './guide-model.ts'
+import { elevationLabel, elevationRisk, wakeDetails, wakeLevel } from './guide-model.ts'
 import { call } from './api.ts'
 import { actionLabel, parseHeaders } from './model.ts'
 import type { Action, Config, EnvironmentStatus, WakeTaskStatus } from './model.ts'
@@ -93,7 +93,7 @@ export function Settings({ section, config, save, pending, flash }: {
 
   const { enabled, time_hhmm, weekdays } = draft.schedule
   const hasStep = config.steps.some(step => step.enabled)
-  const saved = enabled === config.schedule.enabled && time_hhmm === config.schedule.time_hhmm
+  const saved = draft.schedule.allow_elevated === config.schedule.allow_elevated && enabled === config.schedule.enabled && time_hhmm === config.schedule.time_hhmm
     && weekdays.join() === config.schedule.weekdays.join()
   const { time: wakeTime, mismatch } = wakeDetails(draft.schedule, wake)
 
@@ -141,7 +141,7 @@ export function Settings({ section, config, save, pending, flash }: {
         <SettingsCard title="运行环境" icon="shield">
           <ToggleRow label="运行时静音" value={current.mute_during_run}
             change={value => env('mute_during_run', value)} />
-          <ToggleRow label="失败或超时时自动截图" hint="仅截取主屏，保存在本机日志旁的 screenshots 目录，默认保留 14 天。" value={current.capture_on_failure}
+          <ToggleRow label="失败或强制结束前截图" hint="包括中止。仅截取主屏，保存在本机日志旁的 screenshots 目录，默认保留 14 天。" value={current.capture_on_failure}
             change={value => env('capture_on_failure', value)} />
           <Field label="截图保留天数" hint="0 或 1 表示仅保留当天。"><input type="number" required min="0" max="4294967295"
             value={Number.isNaN(current.screenshot_retention_days) ? '' : current.screenshot_retention_days}
@@ -177,16 +177,18 @@ export function Settings({ section, config, save, pending, flash }: {
               })}>{day}</button>
             })}
           </div><small>全部留空时每天运行。</small></div>
+          <ToggleRow label={elevationLabel} hint={elevationRisk} value={draft.schedule.allow_elevated}
+            change={allow_elevated => schedule({ allow_elevated })} />
           <div className="wake-block">
-            <div className="wake-head"><h3>Windows 计划任务</h3><span className="tag">{wakeLabel(wake)}</span></div>
+            <div className="wake-head"><h3>Windows 计划任务</h3><span className="tag">{wakeLabel(wake)} · {wakeLevel(wake)}</span></div>
             <code>{'\\ChainPilot\\DailyWake'}</code>
             {wake?.exists && <p>{wake.time ? `${wake.time} · ` : ''}
               {wake.days_of_week.length ? wake.days_of_week.map(day => `周${week[day - 1]}`).join('、') : '每天'}
-              {wake.next_run && ` · 下次启动（系统时间）${dateTime.format(new Date(wake.next_run))}`}</p>}
+              {wake.next_run && ` · 下次启动（北京时间 UTC+8）${dateTime.format(new Date(wake.next_run))}`}</p>}
             {wake?.exists && !wake.current_install && <p>已有任务指向其他程序或账户。更新会改用当前程序。</p>}
             {(wake?.requires_update || mismatch) && <p>Windows 任务与当前设置不一致，请更新自动启动。</p>}
             <p>{time_hhmm ? `北京时间 ${time_hhmm === '00:00' ? '前一天 ' : ''}${wakeTime} 静默启动，${time_hhmm} 开跑。跑完自动退出，正在查看的窗口会保留。` : '请先选择运行时间。'}</p>
-            <p>{!hasStep ? '请先启用至少一个可运行的步骤。' : !enabled ? '请先启用定时运行并保存。停用后如需取消唤醒，请移除 Windows 任务。' : !saved ? '请先保存时间和星期，再更新自动启动。' : '仅在设置或移除时请求管理员授权，日常运行使用普通权限。'}</p>
+            <p>{!hasStep ? '请先启用至少一个可运行的步骤。' : !enabled ? '请先启用定时运行并保存。停用后如需取消唤醒，请移除 Windows 任务。' : !saved ? '请先保存时间、星期和权限，再更新自动启动。' : draft.schedule.allow_elevated ? '将以当前账户的最高可用权限运行整条链。' : '定时任务使用普通权限。'}</p>
             <div className="actions">
               <button type="button" disabled={working || pending || !hasStep || !enabled || !saved || !time_hhmm} onClick={() => setConfirm('register')}>
                 <Icon name="shield" />授权并开启或更新自动启动</button>
@@ -222,7 +224,7 @@ export function Settings({ section, config, save, pending, flash }: {
     </form>
     {confirm && <Dialog title={confirm === 'register' ? '授权并开启或更新自动启动' : '移除唤醒任务'} close={() => setConfirm(null)}>
       <div className="dialog-content">
-        <p>{confirm === 'register' ? `按所选运行日提前一分钟启动（北京时间 ${wakeTime}），${time_hhmm} 开跑。请在 Windows 弹窗中确认授权。`
+        <p>{confirm === 'register' ? `按所选运行日提前一分钟启动（北京时间 ${wakeTime}），${time_hhmm} 开跑。将以${draft.schedule.allow_elevated ? '最高可用权限运行整条链' : '普通权限运行'}。请在 Windows 弹窗中确认授权。`
           : '将移除 Windows 计划任务 \u005cChainPilot\u005cDailyWake。Windows 会请求管理员确认。'}</p>
         {confirm === 'register' && wake?.exists && !wake.current_install && <p>将替换其他程序或账户的同名任务，请确认它已经不再使用。</p>}
         <div className="dialog-actions"><button onClick={() => setConfirm(null)}>取消</button>

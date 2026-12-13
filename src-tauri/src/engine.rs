@@ -30,6 +30,7 @@ pub enum Trigger {
     Manual,
     Single,
     Resume,
+    Unfinished,
     Schedule,
 }
 
@@ -37,6 +38,7 @@ pub enum Trigger {
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Succeeded,
+    Warning,
     Failed,
     TimedOut,
     Aborted,
@@ -55,6 +57,7 @@ impl Status {
             (Self::TimedOut, _) => Some(format!("{phase}命令超时")),
             (Self::Aborted, _) => Some("运行已中止".into()),
             (Self::Succeeded, _) => None,
+            (Self::Warning, _) => Some("助手报告部分任务未完成".into()),
         }
     }
 }
@@ -100,7 +103,7 @@ pub struct LogLine {
     pub message: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Countdown {
     pub action: PostAction,
     pub deadline_ms: i64,
@@ -153,7 +156,7 @@ fn latest_step_runs(steps: &[StepConfig], history: &[RunRecord]) -> Vec<LatestSt
     latest
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunProgress {
     started_at: DateTime<Utc>,
     step_id: Option<String>,
@@ -179,7 +182,17 @@ struct Pending {
     cancel: Arc<AtomicBool>,
 }
 
+// The tray may observe and stop a companion, never send it commands to run.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct WakeProgress {
+    progress: RunProgress,
+    current_step: Option<String>,
+    countdown: Option<Countdown>,
+    stopping: bool,
+}
+
 struct State {
+    companion: Option<WakeProgress>,
     config: Config,
     history: Vec<RunRecord>,
     consumed: Option<NaiveDate>,
@@ -192,6 +205,7 @@ struct State {
 }
 
 pub struct Engine {
+    standard: bool,
     pub paths: Paths,
     state: Mutex<State>,
     emit: Box<dyn Fn(Event) + Send + Sync>,
@@ -199,6 +213,7 @@ pub struct Engine {
 }
 
 struct RunPlan {
+    lease: File,
     config: Config,
     steps: Vec<StepConfig>,
     trigger: Trigger,
@@ -213,7 +228,6 @@ struct PhaseOutcome {
     status: Status,
     exit_code: Option<u32>,
     error: Option<String>,
-    screenshot_path: Option<String>,
 }
 
 impl PhaseOutcome {
@@ -222,7 +236,33 @@ impl PhaseOutcome {
             status,
             exit_code,
             error: status.failure_summary(phase, exit_code),
-            screenshot_path: None,
+        }
+    }
+}
+
+// Only inspect the latest result per configured step, including pre-warning history.
+fn upgrade_recent_results(history: &mut [RunRecord], root: &Path, steps: &[StepConfig]) {
+    let mut remaining: HashSet<_> = steps.iter().map(|s| s.id.as_str()).collect();
+    for run in history {
+        if remaining.is_empty() {
+            break;
+        }
+        for step in &mut run.steps {
+            if !remaining.remove(step.id.as_str()) || step.status != Status::Succeeded {
+                continue;
+            }
+            if let Some(hint) = step
+                .step_log_path
+                .as_deref()
+                .and_then(|p| crate::setup::diagnostics::warning(root, Path::new(p)))
+            {
+                step.status = Status::Warning;
+                step.error = Some(hint.into());
+                run.succeeded = run.succeeded.saturating_sub(1);
+                if run.status == Status::Succeeded {
+                    run.status = Status::Warning;
+                }
+            }
         }
     }
 }
@@ -238,6 +278,7 @@ impl Engine {
             load_json(&paths.config_dir.join("history.json"), |_| Ok(()))?;
         let today = crate::scheduler::beijing_now().date_naive();
         history::keep_history(&mut history, today);
+        upgrade_recent_results(&mut history, &paths.log_dir, &config.steps);
         let cleanup = artifacts::prune_screenshots(
             &paths.screenshot_dir,
             today,
@@ -245,8 +286,10 @@ impl Engine {
         );
         let consumed = load_json(&paths.config_dir.join("schedule-state.json"), |_| Ok(()))?;
         let engine = Arc::new(Self {
+            standard: system_ops::is_standard_process(),
             paths,
             state: Mutex::new(State {
+                companion: None,
                 config,
                 history,
                 consumed,
@@ -272,15 +315,25 @@ impl Engine {
 
     pub fn snapshot(&self) -> Snapshot {
         let state = self.state.lock().unwrap();
+        let remote = state.companion.as_ref();
         Snapshot {
             config: state.config.clone(),
-            running: state.active.is_some(),
-            stopping: state
+            running: state.active.is_some() || remote.is_some(),
+            stopping: remote.is_some_and(|r| r.stopping)
+                || state
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.cancel.load(Ordering::Acquire)),
+            current_step: state
                 .active
                 .as_ref()
-                .is_some_and(|a| a.cancel.load(Ordering::Acquire)),
-            current_step: state.active.as_ref().and_then(|a| a.current_step.clone()),
-            countdown: state.post.as_ref().map(|p| p.details.clone()),
+                .and_then(|a| a.current_step.clone())
+                .or_else(|| remote.and_then(|r| r.current_step.clone())),
+            countdown: state
+                .post
+                .as_ref()
+                .map(|p| p.details.clone())
+                .or_else(|| remote.and_then(|r| r.countdown.clone())),
             next_run: scheduler::next(
                 &state.config.schedule,
                 crate::scheduler::beijing_now(),
@@ -289,7 +342,11 @@ impl Engine {
             history: state.history.iter().take(SNAPSHOT_RUNS).cloned().collect(),
             latest_step_runs: latest_step_runs(&state.config.steps, &state.history),
             logs: state.logs.iter().cloned().collect(),
-            run_progress: state.active.as_ref().map(|active| active.progress.clone()),
+            run_progress: state
+                .active
+                .as_ref()
+                .map(|active| active.progress.clone())
+                .or_else(|| remote.map(|r| r.progress.clone())),
         }
     }
 
@@ -306,17 +363,9 @@ impl Engine {
 
     pub fn save(&self, config: Config) -> Result<()> {
         config.validate()?;
-        if let Some(step) = config
-            .steps
-            .iter()
-            .find(|step| step.enabled && crate::setup::interactive(step))
-        {
-            return Err(format!(
-                "「{}」需要现场授权，仅支持单步试跑。要加入定时链，请改用已验证的普通权限入口。",
-                step.name
-            ));
-        }
+        // Saving must always allow revoking unattended elevation, including for legacy chains.
         system_ops::validate_webhook(&config.notification)?;
+        let _lease = crate::setup::run_lock(&self.paths.config_dir)?;
         let mut state = self.state.lock().unwrap();
         let previous = system_ops::autostart_enabled()?;
         let change_autostart =
@@ -331,7 +380,8 @@ impl Engine {
             }
             return Err(error);
         }
-        if state.config.schedule.enabled != config.schedule.enabled
+        if state.config.schedule.allow_elevated != config.schedule.allow_elevated
+            || state.config.schedule.enabled != config.schedule.enabled
             || state.config.schedule.time_hhmm != config.schedule.time_hhmm
             || state.config.schedule.weekdays != config.schedule.weekdays
         {
@@ -424,6 +474,24 @@ impl Engine {
         if state.quitting || state.active.is_some() || state.post.is_some() {
             return Err("任务链正忙，请等待当前任务或倒计时结束".into());
         }
+        let lease = crate::setup::run_lock(&self.paths.config_dir)?;
+        self.refresh_external(state)?;
+        state.companion = None;
+        if trigger == Trigger::Schedule && !self.standard {
+            let saved = self.paths.load_config()?;
+            if !saved.schedule.allow_elevated
+                || !saved.schedule.enabled
+                || serde_json::to_value(&saved).ok() != serde_json::to_value(&state.config).ok()
+            {
+                return Err("管理员定时授权或配置已变更，请重新检查".into());
+            }
+        }
+        if trigger == Trigger::Schedule
+            && state.consumed == state.pending_schedule
+            && state.consumed.is_some()
+        {
+            return Err("当天定时已由另一个实例执行".into());
+        }
         let config = state.config.clone();
         let steps = match trigger {
             Trigger::Single => vec![config
@@ -432,6 +500,27 @@ impl Engine {
                 .find(|step| Some(step.id.as_str()) == id)
                 .ok_or("找不到指定步骤")?
                 .clone()],
+            Trigger::Unfinished => {
+                let today = scheduler::beijing_now().date_naive();
+                let succeeded: HashSet<_> = latest_step_runs(&config.steps, &state.history)
+                    .into_iter()
+                    .filter(|run| {
+                        run.started_at
+                            .with_timezone(&scheduler::beijing_offset())
+                            .date_naive()
+                            == today
+                    })
+                    .flat_map(|run| run.steps)
+                    .filter(|s| s.status == Status::Succeeded)
+                    .map(|s| s.id)
+                    .collect();
+                config
+                    .steps
+                    .iter()
+                    .filter(|s| s.enabled && !succeeded.contains(&s.id))
+                    .cloned()
+                    .collect()
+            }
             Trigger::Resume => {
                 let index = config
                     .steps
@@ -454,11 +543,11 @@ impl Engine {
         if steps.is_empty() {
             return Err("没有可运行的已启用步骤".into());
         }
-        if steps.iter().any(|s| {
-            crate::setup::interactive(s)
-                && (trigger != Trigger::Single || !crate::setup::trial_allowed(s))
-        }) {
-            return Err("需要现场授权的入口仅可按原始设置单步试跑，请先核对任务链".into());
+        if trigger != Trigger::Single
+            && steps.iter().any(crate::setup::interactive)
+            && self.standard
+        {
+            return Err("此链含需提权游戏。请单步试跑，或开启管理员无人值守并登记最高可用权限的 Windows 唤醒。".into());
         }
         let started_at = Utc::now();
         let id = format!(
@@ -485,6 +574,7 @@ impl Engine {
             },
         });
         Ok(RunPlan {
+            lease,
             config,
             steps,
             trigger,
@@ -511,8 +601,16 @@ impl Engine {
     }
 
     pub fn abort(&self) {
-        if let Some(active) = &self.state.lock().unwrap().active {
-            active.cancel.store(true, Ordering::Release);
+        {
+            let state = self.state.lock().unwrap();
+            if let Some(active) = &state.active {
+                active.cancel.store(true, Ordering::Release);
+            } else if let Some(remote) = &state.companion {
+                let _ = write_json(
+                    &self.paths.config_dir.join("wake-stop.json"),
+                    &remote.progress.started_at,
+                );
+            }
         }
         (self.emit)(Event::Changed);
     }
@@ -521,6 +619,13 @@ impl Engine {
         let state = self.state.lock().unwrap();
         if let Some(pending) = &state.post {
             pending.cancel.store(true, Ordering::Release);
+        } else if let Some(remote) = &state.companion {
+            if remote.countdown.is_some() {
+                let _ = write_json(
+                    &self.paths.config_dir.join("wake-stop.json"),
+                    &remote.progress.started_at,
+                );
+            }
         }
     }
 
@@ -544,9 +649,121 @@ impl Engine {
         true
     }
 
+    pub fn wait_for_companion_run(&self) -> Result<()> {
+        let progress = self.paths.config_dir.join("wake-progress.json");
+        let stop = self.paths.config_dir.join("wake-stop.json");
+        let mut last = None;
+        loop {
+            let state = self.state.lock().unwrap();
+            let Some(active) = &state.active else { break };
+            let current = WakeProgress {
+                progress: active.progress.clone(),
+                current_step: active.current_step.clone(),
+                countdown: state.post.as_ref().map(|p| p.details.clone()),
+                stopping: active.cancel.load(Ordering::Acquire),
+            };
+            let cancel = active.cancel.clone();
+            drop(state);
+            if fs::read(&stop)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<DateTime<Utc>>(&bytes).ok())
+                == Some(current.progress.started_at)
+            {
+                cancel.store(true, Ordering::Release);
+            }
+            if last.as_ref() != Some(&current) {
+                if let Err(e) = write_json(&progress, &current) {
+                    cancel.store(true, Ordering::Release);
+                    while self.busy() {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    return Err(e);
+                }
+                last = Some(current);
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        let _ = fs::remove_file(progress);
+        let _ = fs::remove_file(stop);
+        Ok(())
+    }
+
+    // Another instance writes the consumed date at launch and history before releasing run.lock.
+    fn refresh_external(&self, state: &mut State) -> Result<bool> {
+        let dir = &self.paths.config_dir;
+        let Ok(bytes) = fs::read(dir.join("schedule-state.json")) else {
+            return Ok(false);
+        };
+        let slot: Option<NaiveDate> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if slot == state.consumed && state.companion.is_none() {
+            return Ok(false);
+        }
+        state.history = load_json(&dir.join("history.json"), |_| Ok(()))?;
+        upgrade_recent_results(&mut state.history, &self.paths.log_dir, &state.config.steps);
+        state.consumed = slot;
+        Ok(true)
+    }
+
     pub fn tick(self: &Arc<Self>, now: DateTime<chrono::FixedOffset>) -> bool {
         let mut state = self.state.lock().unwrap();
         let date = Some(now.date_naive());
+        let standard = self.standard;
+        if !standard && !state.config.schedule.allow_elevated {
+            return false;
+        }
+        if standard
+            && state.active.is_none()
+            && (state.companion.is_some()
+                || state.config.schedule.allow_elevated
+                    && (state.consumed != date
+                        || self.paths.config_dir.join("wake-progress.json").is_file()))
+        {
+            let dir = &self.paths.config_dir;
+            if let Ok(_lease) = crate::setup::run_lock(dir) {
+                let updated = self.refresh_external(&mut state).unwrap_or(false);
+                if state.companion.take().is_some() || updated {
+                    let notify = updated && state.config.notification.desktop_enabled;
+                    let summary = state.history.first().map(|r| {
+                        format!(
+                            "ChainPilot · 成功 {} 步，失败 {} 步，警告 {} 步",
+                            r.succeeded,
+                            r.failed,
+                            r.steps
+                                .iter()
+                                .filter(|s| s.status == Status::Warning)
+                                .count()
+                        )
+                    });
+                    drop(state);
+                    (self.emit)(Event::Changed);
+                    if let Some(message) = summary.filter(|_| notify) {
+                        (self.emit)(Event::Desktop(message));
+                    }
+                    return false;
+                }
+            } else if let Some(remote) = fs::read(dir.join("wake-progress.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<WakeProgress>(&bytes).ok())
+            {
+                if state.companion.as_ref() != Some(&remote) {
+                    state.companion = Some(remote);
+                    drop(state);
+                    (self.emit)(Event::Changed);
+                }
+                return false;
+            }
+        }
+        if standard
+            && state.config.schedule.enabled
+            && state
+                .config
+                .steps
+                .iter()
+                .any(|s| s.enabled && crate::setup::interactive(s))
+        {
+            state.pending_schedule = None;
+            return false;
+        }
         if state.pending_schedule != date {
             state.pending_schedule = None;
         }
@@ -559,12 +776,12 @@ impl Engine {
         if state.pending_schedule != date || state.active.is_some() || state.post.is_some() {
             return false;
         }
-        state.pending_schedule = None;
         let started = self
             .prepare(&mut state, Trigger::Schedule, None)
             .and_then(|plan| self.spawn(&mut state, plan));
         match started {
             Ok(()) => {
+                state.pending_schedule = None;
                 state.consumed = date;
                 let saved = write_json(&self.paths.config_dir.join("schedule-state.json"), &date);
                 drop(state);
@@ -580,6 +797,7 @@ impl Engine {
                 true
             }
             Err(error) => {
+                state.pending_schedule = None;
                 drop(state);
                 self.log(None, "warning", None, &format!("未能启动定时任务：{error}"));
                 false
@@ -589,6 +807,7 @@ impl Engine {
 
     fn run(&self, plan: RunPlan) {
         let RunPlan {
+            lease,
             config,
             steps,
             trigger,
@@ -668,6 +887,10 @@ impl Engine {
             .iter()
             .filter(|step| matches!(step.status, Status::Failed | Status::TimedOut))
             .count();
+        let warnings = results
+            .iter()
+            .filter(|step| step.status == Status::Warning)
+            .count();
         let pending = {
             let mut state = self.state.lock().unwrap();
             let status = if cancel.load(Ordering::Acquire)
@@ -677,6 +900,8 @@ impl Engine {
                 Status::Aborted
             } else if failed != 0 {
                 Status::Failed
+            } else if warnings != 0 {
+                Status::Warning
             } else {
                 Status::Succeeded
             };
@@ -734,7 +959,7 @@ impl Engine {
             "info",
             None,
             &format!(
-                "运行结束，成功 {succeeded} 步，失败 {failed} 步，状态 {:?}",
+                "运行结束，成功 {succeeded} 步，失败 {failed} 步，警告 {warnings} 步，状态 {:?}",
                 record.status
             ),
         );
@@ -751,12 +976,13 @@ impl Engine {
             let notification = Notification {
                 status: match record.status {
                     Status::Succeeded => "succeeded",
+                    Status::Warning => "warning",
                     Status::Aborted => "aborted",
                     _ => "failed",
                 }
                 .into(),
                 summary: format!(
-                    "ChainPilot · 成功 {succeeded} 步，失败 {failed} 步{}",
+                    "ChainPilot · 成功 {succeeded} 步，失败 {failed} 步，警告 {warnings} 步{}",
                     if record.status == Status::Aborted {
                         "，已中止"
                     } else {
@@ -824,6 +1050,7 @@ impl Engine {
         if let Err(error) = file.lock().unwrap().sync_all() {
             self.log(None, "error", None, &format!("同步运行日志失败：{error}"));
         }
+        drop(lease);
         self.state.lock().unwrap().active = None;
         (self.emit)(Event::Changed);
     }
@@ -876,26 +1103,46 @@ impl Engine {
                 text,
             )
         };
+        // Keep the first forced termination frame even if a later retry also fails.
+        let captured = std::cell::OnceCell::new();
+        let take_shot = || {
+            captured.get_or_init(|| {
+                if let Some(capture) = capture {
+                    match capture() {
+                        Ok(path) => {
+                            log("info", &format!("已保存失败截图：{}", path.display()));
+                            return Some(path.to_string_lossy().into_owned());
+                        }
+                        Err(error) => log("warning", &format!("保存失败截图失败：{error}")),
+                    }
+                }
+                None
+            });
+        };
         let execute = |invocation, phase: &str, label: &str, capture_failure: bool| {
             log("info", &format!("执行{label}命令"));
-            let result = if phase == "main" && crate::setup::interactive(step) {
-                if single && crate::setup::trial_allowed(step) {
-                    log("info","正在请求本次 Windows 授权。中止或超时只会停止等待，需手动关闭已提权的助手。");
-                    system_ops::interactive_trial(step, timeout, cancel)
-                } else {
-                    Err(std::io::Error::other("此助手需要现场授权。请从新手指引单步试跑，设置独立的无人值守入口前不要启用。"))
-                }
+            let result = if phase == "main"
+                && single
+                && self.standard
+                && crate::setup::trial_allowed(step)
+            {
+                log(
+                    "info",
+                    "正在请求本次 Windows 授权。中止或超时只会停止等待，需手动关闭已提权的助手。",
+                );
+                system_ops::interactive_trial(step, timeout, cancel)
             } else {
-                job_runner::run(
+                job_runner::run_observed(
                     invocation,
                     cwd,
                     timeout,
                     step.detached_children,
                     cancel,
                     log,
+                    take_shot,
                 )
             };
-            let mut outcome = match result {
+            let outcome = match result {
                 Ok(Outcome::Exit(0)) => PhaseOutcome::new(Status::Succeeded, Some(0), phase),
                 Ok(Outcome::Exit(code)) => PhaseOutcome::new(Status::Failed, Some(code), phase),
                 Ok(Outcome::Timeout) => PhaseOutcome::new(Status::TimedOut, None, phase),
@@ -916,15 +1163,7 @@ impl Engine {
                     ),
                 );
                 if capture_failure && matches!(outcome.status, Status::Failed | Status::TimedOut) {
-                    if let Some(capture) = capture {
-                        match capture() {
-                            Ok(path) => {
-                                log("info", &format!("已保存失败截图：{}", path.display()));
-                                outcome.screenshot_path = Some(path.to_string_lossy().into_owned());
-                            }
-                            Err(error) => log("warning", &format!("保存失败截图失败：{error}")),
-                        }
-                    }
+                    take_shot();
                 }
                 system_ops::cleanup(&step.cleanup_processes, |text| log("warning", text));
             }
@@ -981,11 +1220,16 @@ impl Engine {
                 if result.status == Status::Succeeded && post.status != Status::Succeeded
                     || post.status == Status::Aborted
                 {
-                    let screenshot = result.screenshot_path;
                     result = post;
-                    result.screenshot_path = result.screenshot_path.or(screenshot);
                     phase = "post";
                 }
+            }
+        }
+        if result.status == Status::Succeeded && step_file.is_some() {
+            if let Some(hint) = crate::setup::diagnostics::warning(&self.paths.log_dir, path) {
+                log("warning", hint);
+                result.status = Status::Warning;
+                result.error = Some(hint.into());
             }
         }
         StepRecord {
@@ -996,7 +1240,7 @@ impl Engine {
             phase: phase.into(),
             attempts,
             duration_ms: elapsed_ms(start),
-            screenshot_path: result.screenshot_path,
+            screenshot_path: captured.into_inner().flatten(),
             step_log_path: step_file.map(|_| path.to_string_lossy().into_owned()),
             error: result.error,
         }
@@ -1028,6 +1272,7 @@ mod tests {
         };
         let mut engine = Engine::new(paths, |_| {}).unwrap();
         Arc::get_mut(&mut engine).unwrap().post_action = fake_power;
+        Arc::get_mut(&mut engine).unwrap().standard = true;
         (dir, engine)
     }
 
@@ -1181,6 +1426,123 @@ mod tests {
         assert!(dir.path().join("after.txt").exists());
         assert!(!dir.path().join("before.txt").exists());
         assert_eq!(engine.snapshot().history[0].steps.len(), 1);
+    }
+
+    #[test]
+    fn unfinished_skips_success_and_warning_is_not_success() {
+        let (_dir, engine) = engine();
+        engine.state.lock().unwrap().config.steps = vec![
+            step("a", "exit /b 1"),
+            step("b", "exit /b 0"),
+            step(
+                "c",
+                "echo Game launch or capture initialization is incomplete",
+            ),
+        ];
+        engine.start(Trigger::Manual, None).unwrap();
+        wait(&engine, || !engine.busy());
+        let snapshot = engine.snapshot();
+        let warning = &snapshot.history[0].steps[2];
+        assert_eq!(warning.status, Status::Warning);
+        assert_eq!(warning.exit_code, Some(0));
+        assert!(warning.error.is_some());
+        engine.start(Trigger::Unfinished, None).unwrap();
+        wait(&engine, || !engine.busy());
+        assert_eq!(
+            engine.snapshot().history[0]
+                .steps
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+        engine.start(Trigger::Single, Some("b".into())).unwrap();
+        wait(&engine, || !engine.busy());
+        let hints = crate::setup::diagnostics::last(
+            &engine.paths.config_dir,
+            &engine.paths.log_dir,
+            &snapshot.config,
+        );
+        assert_eq!(hints.iter().map(|d| d.step).collect::<Vec<_>>(), [1, 3]);
+    }
+
+    #[test]
+    fn a_legacy_success_with_an_internal_failure_is_not_green() {
+        let (dir, engine) = engine();
+        engine.state.lock().unwrap().config.steps = vec![step("a", "exit /b 0")];
+        engine.start(Trigger::Manual, None).unwrap();
+        wait(&engine, || !engine.busy());
+        let mut history = engine.snapshot().history;
+        fs::write(
+            history[0].steps[0].step_log_path.as_ref().unwrap(),
+            "检查每日奖励结果：\"未领取\"",
+        )
+        .unwrap();
+        upgrade_recent_results(&mut history, dir.path(), &engine.snapshot().config.steps);
+        assert_eq!(history[0].status, Status::Warning);
+        assert_eq!(history[0].succeeded, 0);
+        assert_eq!(history[0].steps[0].status, Status::Warning);
+    }
+
+    #[test]
+    fn elevated_scheduler_requires_current_consent_and_shared_run_lock() {
+        let (_dir, mut engine) = engine();
+        Arc::get_mut(&mut engine).unwrap().standard = false;
+        let now = scheduler::beijing_now();
+        arm(&engine, now);
+        engine.state.lock().unwrap().config.steps = vec![step("08-bh3", "exit /b 0")];
+        assert!(!engine.tick(now));
+        engine.state.lock().unwrap().config.schedule.allow_elevated = true;
+        assert!(!engine.tick(now));
+        write_json(
+            &engine.paths.config_dir.join("config.json"),
+            &engine.snapshot().config,
+        )
+        .unwrap();
+        let lease = crate::setup::run_lock(&engine.paths.config_dir).unwrap();
+        assert!(!engine.tick(now));
+        drop(lease);
+        assert!(engine.tick(now));
+        wait(&engine, || !engine.busy());
+        assert_eq!(engine.snapshot().history[0].status, Status::Succeeded);
+        assert!(!engine.tick(now));
+    }
+
+    #[test]
+    fn ordinary_tray_observes_and_stops_elevated_worker() {
+        let (_dir, tray) = engine();
+        let now = scheduler::beijing_now();
+        arm(&tray, now);
+        {
+            let mut state = tray.state.lock().unwrap();
+            state.config.steps = vec![step("04-genshin", "ping -n 15 127.0.0.1 > nul")];
+            state.config.schedule.allow_elevated = true;
+        }
+        write_json(
+            &tray.paths.config_dir.join("config.json"),
+            &tray.snapshot().config,
+        )
+        .unwrap();
+        let _session = crate::setup::session_lock(&tray.paths.config_dir).unwrap();
+        let _companion = crate::setup::session_lock(&tray.paths.config_dir).unwrap();
+        assert!(crate::setup::lock(&tray.paths.config_dir).is_err());
+        let mut worker = Engine::new(tray.paths.clone(), |_| {}).unwrap();
+        Arc::get_mut(&mut worker).unwrap().standard = false;
+        assert!(!tray.tick(now));
+        assert!(worker.tick(now));
+        let companion = thread::spawn(move || worker.wait_for_companion_run().unwrap());
+        wait(&tray, || {
+            tray.tick(now);
+            tray.snapshot().running
+        });
+        assert!(tray
+            .start(Trigger::Single, Some("04-genshin".into()))
+            .is_err());
+        tray.abort();
+        companion.join().unwrap();
+        assert!(!tray.tick(now));
+        assert!(!tray.snapshot().running);
+        assert_eq!(tray.snapshot().history[0].status, Status::Aborted);
     }
 
     #[test]

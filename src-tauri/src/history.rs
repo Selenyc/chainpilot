@@ -59,7 +59,7 @@ struct MatrixCell {
 fn priority(status: Status) -> u8 {
     match status {
         Status::Succeeded => 0,
-        Status::Aborted => 1,
+        Status::Warning | Status::Aborted => 1,
         Status::Failed => 2,
         Status::TimedOut => 3,
     }

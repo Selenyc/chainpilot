@@ -120,7 +120,7 @@ button:disabled { opacity: .48; cursor: default; }
 .panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow); }
 .tone-succeeded { --tone: var(--good); --tone-fill: var(--good-fill); }
 .tone-failed { --tone: var(--bad); --tone-fill: var(--bad-fill); }
-.tone-timed_out { --tone: var(--late); --tone-fill: var(--late-fill); }
+.tone-warning, .tone-timed_out { --tone: var(--late); --tone-fill: var(--late-fill); }
 .tone-aborted { --tone: var(--halt); --tone-fill: var(--halt-fill); }
 .tone-waiting, .tone-disabled { --tone: var(--idle); --tone-fill: var(--idle-fill); }
 .tone-running { --tone: var(--accent-ink); --tone-fill: var(--accent-fill); }

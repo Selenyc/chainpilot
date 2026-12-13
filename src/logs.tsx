@@ -3,7 +3,7 @@ import { logSource } from './model.ts'
 import type { LogLine, LogSource } from './model.ts'
 import { Icon, Switch } from './ui.tsx'
 
-const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 const levels: Record<string, string> = { info: '信息', stdout: '输出', stderr: '错误流', warning: '警告', error: '错误' }
 const sources: Record<LogSource, string> = { system: '系统', step: '任务步骤', environment: '环境守护' }
 
@@ -55,6 +55,7 @@ export function Logs({ lines, open, clear, pending, flash }: {
 
   return <section className="panel logs-panel">
     <div className="log-tools">
+      <small>北京时间 UTC+8</small>
       <label className="log-search"><Icon name="search" /><input aria-label="搜索日志" type="search"
         placeholder="搜索日志或步骤名称" value={keyword} onChange={event => setKeyword(event.target.value)} /></label>
       <select aria-label="按日志级别筛选" value={level} onChange={event => setLevel(event.target.value)}>

@@ -1,13 +1,13 @@
 //! Local setup API for the desktop guide and the PowerShell bootstrap.
-//! Never start games, execute downloaded helpers or include the user's config
-//! (particularly command arguments and webhook secrets) in the report.
+//! Only explicit health checks may query an already configured local m7a.exe.
+//! Never include the user's command arguments or webhook secrets in reports.
 mod catalog;
 pub mod diagnostics;
 use crate::{
     config::{self, Config, Result},
     job_runner, system_ops,
 };
-pub use catalog::{interactive, trial_allowed};
+pub use catalog::{game_id, interactive, trial_allowed};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -47,16 +47,35 @@ pub struct Request {
     isolated: bool,
     append: bool,
     enable_schedule: bool,
+    allow_elevated: bool,
+    check_status: bool,
     replace_wake: bool,
 }
 
 pub fn lock(dir: &Path) -> Result<File> {
+    file_lock(dir, "setup.lock", 0)
+}
+
+// A desktop session and an elevated wake worker can coexist. Both exclude setup writes.
+pub fn session_lock(dir: &Path) -> Result<File> {
+    file_lock(
+        dir,
+        "setup.lock",
+        windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE,
+    )
+}
+
+pub fn run_lock(dir: &Path) -> Result<File> {
+    file_lock(dir, "run.lock", 0).map_err(|_| "另一个链航实例正在运行或配置目录不可写".into())
+}
+
+fn file_lock(dir: &Path, name: &str, share: u32) -> Result<File> {
     OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .share_mode(0)
-        .open(dir.join("setup.lock"))
+        .share_mode(share)
+        .open(dir.join(name))
         .map_err(|_| "配置目录被占用或不可写，请先从托盘退出链航".into())
 }
 
@@ -120,6 +139,18 @@ fn commit(path: &Path, before: &[u8], value: &Value) -> Result<()> {
 fn plan(raw: &mut Value, req: &Request, found: &[catalog::Match]) -> Result<Vec<String>> {
     let cfg = validated(raw)?;
     let mut changed = Vec::new();
+    if req.allow_elevated {
+        if !(req.mode == Mode::Wake || req.mode == Mode::Apply && req.enable_schedule) {
+            return Err("管理员权限只能配合 Windows 唤醒使用".into());
+        }
+        if !cfg.schedule.allow_elevated {
+            if raw.get("schedule").is_none() {
+                raw["schedule"] = json!(cfg.schedule);
+            }
+            raw["schedule"]["allow_elevated"] = json!(true);
+            changed.push("allow_elevated".into());
+        }
+    }
     if !matches!(req.mode, Mode::Apply | Mode::Repair) {
         return Ok(changed);
     }
@@ -143,9 +174,9 @@ fn plan(raw: &mut Value, req: &Request, found: &[catalog::Match]) -> Result<Vec<
             continue;
         };
         let ready = req.ready.contains(&m.id);
-        if ready && m.interactive_only {
+        if ready && m.interactive_only && !req.allow_elevated {
             return Err(format!(
-                "{} 的入口需要每次现场授权，不能直接设为无人值守",
+                "{} 需要管理员权限，请先试跑，确认后配合 -EnableWake 使用 -AllowElevatedWake",
                 m.id
             ));
         }
@@ -236,6 +267,12 @@ fn script_present(step: &config::StepConfig, cwd: &Path) -> bool {
             .iter()
             .position(|s| s.eq_ignore_ascii_case("-file"))
             .map(|i| step.args.get(i + 1).map(String::as_str).unwrap_or("")),
+        _ if name.ends_with("daily") || name == "mab-watch" => step
+            .args
+            .iter()
+            .take_while(|s| !matches!(s.as_str(), "-c" | "-m"))
+            .find(|s| s.to_lowercase().ends_with(".py") || s.to_lowercase().ends_with(".pyw"))
+            .map(String::as_str),
         "python" | "pythonw" | "python3" | "node" => step
             .args
             .iter()
@@ -275,6 +312,126 @@ pub fn missing(config: &Config, dir: &Path) -> Vec<usize> {
             (!ok).then_some(i + 1)
         })
         .collect()
+}
+
+fn first_run_completed(output: &str) -> Option<bool> {
+    fn find(value: &Value) -> Option<bool> {
+        let obj = value.as_object()?;
+        obj.get("first_run_completed")
+            .and_then(Value::as_bool)
+            .or_else(|| obj.values().find_map(find))
+    }
+    serde_json::from_str(output.trim())
+        .ok()
+        .as_ref()
+        .and_then(find)
+        .or_else(|| {
+            output.lines().find_map(|line| {
+                if let Some(done) = serde_json::from_str(line).ok().as_ref().and_then(find) {
+                    return Some(done);
+                }
+                let (key, value) = line
+                    .trim()
+                    .trim_matches(|c| c == '{' || c == '}')
+                    .split_once([':', '='])?;
+                (key.trim().trim_matches('"') == "first_run_completed")
+                    .then(|| {
+                        value
+                            .trim()
+                            .trim_end_matches(',')
+                            .to_lowercase()
+                            .parse()
+                            .ok()
+                    })
+                    .flatten()
+            })
+        })
+}
+
+fn march_status(command: &Path) -> Option<bool> {
+    if !system_ops::is_standard_process()
+        || !catalog::local(command)
+        || !catalog::fixed_local_file(command)
+        || !catalog::regular(command, false)
+    {
+        return None;
+    }
+    let output = std::sync::Mutex::new(String::new());
+    let result = job_runner::run(
+        job_runner::Invocation::Status(command.to_str()?),
+        command.parent(),
+        std::time::Duration::from_secs(5),
+        false,
+        &std::sync::atomic::AtomicBool::new(false),
+        |stream, line| {
+            let mut text = output.lock().unwrap();
+            if stream == "stdout" && text.len() + line.len() < 65536 {
+                text.push_str(line);
+                text.push('\n');
+            }
+        },
+    )
+    .ok()?;
+    if !matches!(result, job_runner::Outcome::Exit(_)) {
+        return None;
+    }
+    first_run_completed(&output.into_inner().unwrap())
+}
+
+pub fn warnings(
+    config: &Config,
+    wake: Option<&system_ops::WakeTaskStatus>,
+    probe: bool,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let schedule = &config.schedule;
+    let admin = config.steps.iter().any(|s| s.enabled && interactive(s));
+    if admin && !schedule.allow_elevated {
+        warnings.push("已启用需提权游戏。请在设置中允许管理员权限无人值守运行并重新登记 Windows 唤醒，或停用这些步骤。".into());
+    }
+    if wake.is_some_and(|w| {
+        w.exists && w.run_level != Some(system_ops::wake_level(schedule.allow_elevated))
+    }) {
+        warnings.push("DailyWake 权限与设置不一致，请重新登记 Windows 唤醒或移除旧任务。".into());
+    } else if admin
+        && schedule.allow_elevated
+        && !wake.is_some_and(|w| {
+            schedule.enabled && w.matches(&schedule.time_hhmm, &schedule.weekdays, true)
+        })
+    {
+        warnings.push("需提权游戏尚未就绪。请开启定时并重新登记最高可用权限的 DailyWake。".into());
+    }
+    if probe {
+        let mut checked = std::collections::HashSet::new();
+        for step in &config.steps {
+            let path = Path::new(&step.command);
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            if !matches!(name.as_str(), "m7a.exe" | "march7th assistant.exe") {
+                continue;
+            }
+            let path = if path.is_absolute() {
+                path.to_owned()
+            } else {
+                Path::new(step.working_dir.as_deref().unwrap_or("")).join(path)
+            }
+            .with_file_name("m7a.exe");
+            if !checked.insert(path.clone()) {
+                continue;
+            }
+            match march_status(&path) {
+                Some(false) => warnings.push("请先打开 March7th Launcher 确认免责声明".into()),
+                None => warnings.push(
+                    "未能读取三月七的首次使用状态，请在 March7th Launcher 中核对免责声明。".into(),
+                ),
+                Some(true) => {}
+            }
+        }
+    }
+    warnings
 }
 
 pub fn open_location(config: &Config, id: &str, website: bool) -> Result<()> {
@@ -333,6 +490,7 @@ struct Report {
     wake: Option<system_ops::WakeTaskStatus>,
     wake_matches: bool,
     wake_error: Option<String>,
+    warnings: Vec<String>,
     failed_steps: Vec<usize>,
     diagnostics: Vec<diagnostics::Diagnostic>,
 }
@@ -367,7 +525,9 @@ fn execute(dir: &Path, req: Request) -> Result<Report> {
     let config = validated(&raw)?;
     if !changes.is_empty() {
         found = catalog::scan(&config, &req)?;
-        commit(&path, &original, &raw)?;
+        if req.mode != Mode::Wake {
+            commit(&path, &original, &raw)?;
+        }
     }
     let mut wake_error = None;
     let mut wake = if req.isolated {
@@ -378,8 +538,13 @@ fn execute(dir: &Path, req: Request) -> Result<Report> {
             .ok()
     };
     let schedule = &config.schedule;
-    let matches =
-        |w: &system_ops::WakeTaskStatus| w.matches(&schedule.time_hhmm, &schedule.weekdays);
+    let matches = |w: &system_ops::WakeTaskStatus| {
+        w.matches(
+            &schedule.time_hhmm,
+            &schedule.weekdays,
+            schedule.allow_elevated,
+        )
+    };
     let missing_steps = missing(&config, dir);
     if matches!(req.mode, Mode::Wake | Mode::RemoveWake) {
         if req.isolated
@@ -396,9 +561,12 @@ fn execute(dir: &Path, req: Request) -> Result<Report> {
             return Err("已有唤醒任务指向其他程序，请核对并明确确认替换".into());
         }
         if req.mode == Mode::Wake {
+            if !schedule.allow_elevated && config.steps.iter().any(|s| s.enabled && interactive(s))
+            {
+                return Err("已启用需提权游戏，请核对风险后使用 -Mode Wake -AllowElevatedWake，或停用这些步骤".into());
+            }
             if !schedule.enabled
                 || !config.steps.iter().any(|s| s.enabled)
-                || config.steps.iter().any(|s| s.enabled && interactive(s))
                 || missing_steps.iter().any(|n| config.steps[n - 1].enabled)
             {
                 return Err("请先启用定时并核对已启用的任务路径".into());
@@ -408,8 +576,12 @@ fn execute(dir: &Path, req: Request) -> Result<Report> {
                     &schedule.time_hhmm,
                     &schedule.weekdays,
                     req.replace_wake,
+                    schedule.allow_elevated,
                 )?);
                 changes.push("wake".into());
+            }
+            if req.allow_elevated && !cfg.schedule.allow_elevated {
+                commit(&path, &original, &raw)?;
             }
         } else if status.exists && status.current_install {
             wake = Some(system_ops::remove_wake_task()?);
@@ -448,6 +620,7 @@ fn execute(dir: &Path, req: Request) -> Result<Report> {
                 .join(hash(&bytes))
                 .join("config.json")
                 .is_file(),
+        warnings: warnings(&config, wake.as_ref(), req.check_status && !req.isolated),
         wake_matches: schedule.enabled && wake.as_ref().is_some_and(matches),
         wake,
         wake_error,

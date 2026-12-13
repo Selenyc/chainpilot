@@ -55,12 +55,14 @@ fn install_replay_and_explicit_activation() {
     let mut confirm = setup(dir, Mode::Apply);
     confirm.ready.push("starrail".into());
     confirm.enable_schedule = true;
+    confirm.allow_elevated = true;
     confirm.time = Some("00:00".into());
     confirm.weekdays = Some(vec![1, 5]);
     let ready = execute(dir, confirm).unwrap();
     assert_eq!(ready.enabled_count, 1);
     assert_eq!(ready.schedule.time_hhmm, "00:00");
-    assert!(ready.schedule.enabled);
+    assert!(ready.schedule.enabled && ready.schedule.allow_elevated);
+    assert!(ready.warnings.iter().any(|w| w.contains("DailyWake")));
     assert_eq!(ready.schedule.weekdays, [1, 5]);
     assert!(ready.missing_steps.is_empty());
     assert_eq!(
@@ -137,6 +139,10 @@ fn repair_only_managed_command_and_require_a_new_trial() {
     pair(dir);
     let mut req = setup(dir, Mode::Apply);
     req.ready.push("starrail".into());
+    req.allow_elevated = true;
+    req.enable_schedule = true;
+    req.time = Some("07:00".into());
+    req.weekdays = Some(vec![]);
     execute(dir, req).unwrap();
     fs::rename(dir.join("demo/助手 & tools"), dir.join("demo/new")).unwrap();
     let inspect = execute(dir, setup(dir, Mode::Inspect)).unwrap();
@@ -172,7 +178,10 @@ fn all_six_adapters_use_verified_executable_names_and_no_shell() {
     for item in report.items {
         assert_eq!(
             item.interactive_only,
-            matches!(item.id.as_str(), "genshin" | "zzz" | "nte")
+            matches!(
+                item.id.as_str(),
+                "genshin" | "starrail" | "ww" | "nte" | "bh3"
+            )
         );
         let step = item.step.unwrap();
         if item.interactive_only {
@@ -215,6 +224,10 @@ fn saved_paths_survive_without_search_roots_and_repair_disables_a_moved_game() {
     pair(dir);
     let mut req = setup(dir, Mode::Apply);
     req.ready.push("starrail".into());
+    req.allow_elevated = true;
+    req.enable_schedule = true;
+    req.time = Some("07:00".into());
+    req.weekdays = Some(vec![]);
     execute(dir, req).unwrap();
     let check = execute(dir, request(Mode::Inspect)).unwrap();
     assert!(check.items.iter().any(|m| m.state == "enabled"));
@@ -331,7 +344,9 @@ fn schedule_requires_personal_choices_and_keeps_existing_times() {
     let dir = tmp.path();
     pair(dir);
     let mut first = setup(dir, Mode::Apply);
-    first.ready.push("starrail".into());
+    first.ready.push("zzz".into());
+    fixture(dir, "demo/ZenlessZoneZero.exe");
+    fixture(dir, "demo/OneDragon-Launcher.exe");
     first.time = Some("05:01".into());
     execute(dir, first).unwrap();
     for (time, weekdays) in [(None, Some(vec![])), (Some("08:32".into()), None)] {
@@ -373,4 +388,72 @@ fn guide_marks_follow_profile_and_command_but_survive_activation() {
     let changed = guide_keys(&config, dir).unwrap();
     assert_ne!(first["steps"], changed["steps"]);
     assert!(!changed.to_string().contains("private-argument"));
+}
+
+#[test]
+fn legacy_chains_are_recognized_without_rewriting() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut cfg: Config =
+        serde_json::from_str(include_str!("../../../config.example.json")).unwrap();
+    let mut step = cfg.steps.remove(0);
+    cfg.steps.clear();
+    step.enabled = true;
+    for (n, id) in ["zzz", "genshin", "starrail", "ww", "nte", "bh3"]
+        .iter()
+        .enumerate()
+    {
+        step.id = format!("{:02}-{id}", n + 3);
+        assert_eq!(game_id(&step), Some(*id));
+        assert_eq!(interactive(&step), *id != "zzz");
+        cfg.steps.push(step.clone());
+    }
+    let found = catalog::scan(&cfg, &request(Mode::Inspect)).unwrap();
+    assert!(found
+        .iter()
+        .all(|m| m.state == "existing" && m.step_ids.len() == 1));
+    assert!(!warnings(&cfg, None, false).is_empty());
+    cfg.schedule.allow_elevated = true;
+    assert!(catalog::scan(&cfg, &request(Mode::Inspect))
+        .unwrap()
+        .iter()
+        .all(|m| !m.interactive_only));
+    step.id = "custom".into();
+    step.name = "星铁日常".into();
+    assert_eq!(game_id(&step), Some("starrail"));
+    step.name = "daily".into();
+    for (exe, id) in [
+        ("bgi-daily.exe", "genshin"),
+        ("ok-ww-daily.exe", "ww"),
+        ("ok-nte-daily.exe", "nte"),
+        ("mab-watch.exe", "bh3"),
+    ] {
+        step.command = fixture(dir, exe).to_string_lossy().into_owned();
+        step.args = vec!["-u".into(), "missing.py".into()];
+        assert_eq!(game_id(&step), Some(id));
+        assert!(!script_present(&step, dir));
+    }
+    fixture(dir, "missing.py");
+    assert!(script_present(&step, dir));
+}
+
+#[test]
+fn march_status_accepts_json_and_text_without_assuming_success() {
+    assert_eq!(
+        first_run_completed(r#"{"data":{"first_run_completed":false}}"#),
+        Some(false)
+    );
+    assert_eq!(first_run_completed("first_run_completed: True"), Some(true));
+    assert_eq!(first_run_completed("unknown"), None);
+}
+
+#[test]
+fn wake_flag_is_explicit_and_wake_only_mode_updates_schedule() {
+    let mut cfg = json!(Config::default());
+    let mut req = request(Mode::Apply);
+    req.allow_elevated = true;
+    assert!(plan(&mut cfg, &req, &[]).is_err());
+    req.mode = Mode::Wake;
+    assert_eq!(plan(&mut cfg, &req, &[]).unwrap(), ["allow_elevated"]);
+    assert!(validated(&cfg).unwrap().schedule.allow_elevated);
 }

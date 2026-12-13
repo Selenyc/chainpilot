@@ -62,7 +62,7 @@ test('summarizes the latest Beijing-day results and resumes the first enabled in
     result('d', 'aborted'), result('removed', 'failed'),
   ])
   const { counts, resumeId, rows } = summarizeToday(steps, [failed, previousDay, latest], '2026-12-10', 'e')
-  assert.deepEqual(counts, { success: 1, failure: 1, waiting: 2, running: 1, skipped: 1, aborted: 1 })
+  assert.deepEqual(counts, { success: 1, warning: 0, failure: 1, waiting: 2, running: 1, skipped: 1, aborted: 1 })
   assert.equal(resumeId, 'c')
   assert.deepEqual(rows.map(row => row.status), ['succeeded', 'disabled', 'timed_out', 'aborted', 'running', 'waiting', 'waiting'])
   assert.equal(rows[2].today.screenshot_path, 'shot.png')
@@ -93,4 +93,13 @@ test('distinguishes guard events from task output and regular system messages', 
   assert.equal(logSource({ step: null, message: '主屏分辨率为 800×600，预期 1920×1080' }), 'environment')
   assert.equal(logSource({ step: null, message: '启动任务链，共 1 步' }), 'system')
   assert.equal(logSource({ step: '游戏日常', message: '已恢复蓝牙', level: 'stdout' }), 'step')
+})
+
+test('zero exit with warnings stays visible and unfinished', () => {
+  const run = runAt(8, [result('a', 'warning', { exit_code: 0, error: '未领取' })])
+  const summary = summarizeToday([{ id: 'a', enabled: true }], [run], '2026-12-10', null)
+  assert.equal(summary.counts.warning, 1)
+  assert.equal(summary.counts.success, 0)
+  assert.equal(summary.resumeId, 'a')
+  assert.equal(summary.rows[0].today.error, '未领取')
 })

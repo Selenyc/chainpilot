@@ -21,7 +21,7 @@ The [agent guide](AGENTS.md) covers setup, approval, updates and rollback. Run t
 .\setup.ps1 -Mode Apply -Games starrail,ww -InstallDependencies -InstallTools -OpenGuide
 ```
 
-The default destination is `%LOCALAPPDATA%\Programs\ChainPilot`. Only detected games are eligible for assistant installation. New steps start disabled. Use **新手指引** to sign in, try each step and confirm that it runs independently. Entries requiring approval on every launch are limited to trials. Scheduled desktop automation needs a logged-in user and usually an unlocked desktop.
+The default destination is `%LOCALAPPDATA%\Programs\ChainPilot`. Only detected games are eligible for assistant installation. New steps start disabled. Use **新手指引** to sign in, try each step and confirm that it runs independently. Games requiring elevation start in trial-only mode until you opt in. Scheduled desktop automation needs a logged-in user and usually an unlocked desktop.
 
 The eight-item guide saves progress locally. Confirm each account and assistant task, run a trial and check its in-game result. Changed commands or paths require a new check. You can skip disabled games and optional settings. App-only schedules require ChainPilot to remain open. Review all enabled steps before starting a run, waiting for a schedule or leaving the guide.
 
@@ -39,7 +39,7 @@ Extract the archive and double-click `chainpilot.exe`. ChainPilot requires Windo
 ## First run
 
 1. Open **任务链** and select **新增步骤** or **从模板新增**. Use an executable name from PATH or its full path. For PowerShell scripts, enter `powershell.exe` and pass `["-NoProfile","-File","C:\\Scripts\\task.ps1"]` as the JSON argument array.
-2. Select **试跑** to try one step or **一键运行全部** to run all enabled steps in order. **继续未完成** starts at the first enabled step without a successful result today and then runs the remaining enabled steps in order. **从此续跑** starts at the selected position. Use **实时日志** and **历史战报** to inspect individual steps and run history.
+2. Select **试跑** to try one step or **一键运行全部** to run all enabled steps in order. **继续未完成** runs only enabled steps whose latest result today (Beijing time) is missing, unsuccessful or a warning. **从此续跑** starts at the selected position. Use **实时日志** and **历史战报** to inspect individual steps and run history.
 3. In **设置**, configure the Beijing-time schedule, sign-in startup, notifications, and the completion action. Closing the window hides it to the tray. Use **退出** from the tray menu to end the app.
 
 To try the shipped example, open the configuration directory from Settings, quit ChainPilot, then copy `config.example.json` there as `config.json` after backing up any existing configuration. Start ChainPilot and try the sample step. It prints one line of text.
@@ -58,9 +58,9 @@ Use absolute paths for overrides. If the work directory is empty, child commands
 - Each step can run a `cmd.exe` pre-hook, a main executable, and a `cmd.exe` post-hook. The timeout applies independently to each invocation. A pre-hook failure skips the main executable. The post-hook still runs unless the run was aborted. The main executable is the only invocation retried.
 - After an exhausted failure, the chain proceeds to the next enabled step. Normally it waits for processes assigned to the Job Object and stops them on timeout or abort. Enable `detached_children` to continue when the main program exits without waiting for descendants that have detached into the background.
 - Enter an exact `.exe` basename for optional cleanup. Cleanup is limited to your user and session. An unrelated application in the same session can have the same name.
-- Schedules use Beijing time (UTC+8). Save the schedule and register the optional Windows wake task in Settings to start silently one minute early. ChainPilot exits after the scheduled chain and countdown finish unless its window is visible. Windows requests administrator confirmation to register or remove it. The task starts or forwards to ChainPilot in the logged-in account at ordinary privilege. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
+- Schedules use Beijing time (UTC+8). Save the schedule and register the optional Windows wake task in Settings to start silently one minute early. ChainPilot exits after the scheduled chain and countdown finish unless its window is visible. Windows requests administrator confirmation to register or remove it. The default uses ordinary privileges in the logged-in account. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
 - A trigger received while busy waits until the chain and countdown are idle on the same day. A successful worker launch consumes the day's slot. Missed triggers are not backfilled. Re-register any old wake task in Settings to apply the new privilege and instance policy.
-- Failure screenshots are off by default. With both the global and step switches enabled, failed or timed-out steps capture the primary display and write a local PNG beside the default logs directory. The default retention is 14 days. Mute, HDR, and Bluetooth are restored on a best-effort basis. A forced exit or device change can prevent restoration.
+- Failure screenshots are off by default. With both the global and step switches enabled, failures capture the primary display before forced termination or cleanup and write a local PNG beside the default logs directory. The default retention is 14 days. Mute, HDR, and Bluetooth are restored on a best-effort basis. A forced exit or device change can prevent restoration.
 - Completion actions run after a successful chain and a cancellable countdown of 5–3600 seconds. The `sleep` action requests Windows hibernation. Availability depends on Windows power settings. Single-step tests record their results without sending completion notifications or launching completion actions.
 
 ## Supported game assistants
@@ -78,7 +78,17 @@ ChainPilot can run your own programs and scripts. The optional assistants come f
 
 See the [catalog](setup/catalog.json) for pinned versions, checksums, working directories and alternate entry points. Wuthering Waves and some NTE builds use the Python runtime included by the assistant. On a fresh installation, OneDragon and BetterGI get an initial game path if no configuration exists. Finish each assistant’s setup and select an account, tasks and exit behavior.
 
-OneDragon, BetterGI and the native `ok-nte.exe` entry require a person to approve each launch. These templates are limited to single-step trials. Approve the specific program in Windows and close it manually if needed. A timeout or abort stops waiting for an elevated process. March7thAssistant and a cold start of Wuthering Waves can also prompt for approval. Test with the game closed and keep prompting entries disabled. A successful exit code does not verify in-game rewards.
+### Unattended elevation
+
+Genshin Impact, Star Rail, Wuthering Waves, NTE and Honkai Impact 3rd require elevation. ZZZ defaults to ordinary privilege. Test each game first. A one-time Windows approval for a supported trial does not authorize future runs. Close an elevated trial manually if it times out or is aborted.
+
+New and legacy configurations default to `schedule.allow_elevated=false` and `LeastPrivilege`. To opt in, turn on **允许管理员权限无人值守运行（需提权游戏必填）** in Settings or the guide, save the schedule and register `\ChainPilot\DailyWake` with Windows. Check the actual `HighestAvailable` level on the dashboard. The account must already have the required rights. An ordinary tray alone cannot schedule a chain that needs administrator rights.
+
+**Risk** — Every enabled program, script, hook and cleanup action may run with administrator rights without another prompt. Keep the installation, helpers and configuration private and trusted. Turning the switch off blocks future elevated scheduling. Re-register or remove the old Windows task. Cancelling registration can leave the app schedule saved.
+
+Use the same `-InstallDir D:\ChainPilot` for every command on a custom installation. For a reviewed chain with an existing schedule, quit the tray and use `.\setup.ps1 -Mode Wake -InstallDir D:\ChainPilot -AllowElevatedWake`. With Apply, pair the switch with `-EnableWake`, a time and a day selection.
+
+Doctor and the guide query the configured local March7th CLI with `m7a.exe --status` for up to five seconds. Review the disclaimer yourself in March7th Launcher. Diagnostics retain the latest result for each step across runs. Explicit internal failures in the last 64 KiB of a step log yield a warning even on exit code zero and suppress completion actions. Verify rewards in the game.
 
 Custom pipelines can put preparation and updates first, then run each game and restore the environment. Test each part independently. Avoid duplicating device changes or cleaning up unrelated processes by name. Existing custom steps are kept by default. No other repository is required.
 

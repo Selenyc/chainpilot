@@ -290,12 +290,13 @@ async fn register_wake_task(
     engine: State<'_, Arc<Engine>>,
 ) -> Result<system_ops::WakeTaskStatus> {
     let config = engine.snapshot().config;
-    if config
-        .steps
-        .iter()
-        .any(|s| s.enabled && setup::interactive(s))
+    if !config.schedule.allow_elevated
+        && config
+            .steps
+            .iter()
+            .any(|s| s.enabled && setup::interactive(s))
     {
-        return Err("请先停用需要现场授权的步骤".into());
+        return Err("请开启管理员无人值守并保存，或停用需提权游戏".into());
     }
     if setup::missing(&config, &engine.paths.config_dir)
         .iter()
@@ -313,7 +314,15 @@ async fn register_wake_task(
     if std::env::var_os("CHAINPILOT_CONFIG_DIR").is_some() || !system_ops::is_standard_process() {
         return Err("请从普通权限的默认用户配置申请唤醒".into());
     }
-    blocking(move || system_ops::register_wake_task(&time, &days_of_week, replace_existing)).await
+    blocking(move || {
+        system_ops::register_wake_task(
+            &time,
+            &days_of_week,
+            replace_existing,
+            config.schedule.allow_elevated,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -374,6 +383,34 @@ async fn open_setup_location(
 }
 
 #[tauri::command]
+async fn dashboard_health(engine: State<'_, Arc<Engine>>) -> Result<serde_json::Value> {
+    let config = engine.snapshot().config;
+    let paths = engine.paths.clone();
+    blocking(move || {
+        let wake = system_ops::get_wake_task_status().ok();
+        let games: Vec<_> = config
+            .steps
+            .iter()
+            .filter(|s| s.enabled)
+            .filter_map(|s| {
+                let game = setup::game_id(s)?;
+                Some(serde_json::json!({
+                    "step": s.id, "game": game, "admin": setup::interactive(s)
+                }))
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "games":games,
+            "warnings":setup::warnings(&config,wake.as_ref(),false),
+            "wake":wake,
+            "missing":setup::missing(&config,&paths.config_dir),
+            "diagnostics":setup::diagnostics::last(&paths.config_dir,&paths.log_dir,&config),
+        }))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn setup_guide(engine: State<'_, Arc<Engine>>) -> Result<serde_json::Value> {
     let config = engine.snapshot().config;
     let dir = engine.paths.config_dir.clone();
@@ -381,12 +418,51 @@ async fn setup_guide(engine: State<'_, Arc<Engine>>) -> Result<serde_json::Value
     blocking(move || {
         Ok(serde_json::json!({
             "items": setup::guide(&config)?,
+            "warnings": setup::warnings(&config,system_ops::get_wake_task_status().ok().as_ref(),true),
             "keys": setup::guide_keys(&config, &dir)?,
             "missing": setup::missing(&config, &dir),
             "diagnostics": setup::diagnostics::last(&dir, &logs, &config)
         }))
     })
     .await
+}
+
+fn scheduling_allowed(standard: bool, config: &Config) -> bool {
+    standard || config.schedule.allow_elevated
+}
+
+// Do not forward an elevated wake to a standard tray or load a second WebView
+// into its profile. A companion uses the same execution lock and daily slot.
+fn companion_wake(paths: Paths) -> Result<()> {
+    let _session = setup::session_lock(&paths.config_dir)?;
+    let start = std::time::Instant::now();
+    let mut pending: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+    loop {
+        let config = paths.load_config()?;
+        let schedule = &config.schedule;
+        if !schedule.allow_elevated || !schedule.enabled {
+            break;
+        }
+        let now = scheduler::beijing_now();
+        if let Some(slot) = pending {
+            if slot.date_naive() != now.date_naive() || !scheduler::due(schedule, slot, None) {
+                break;
+            }
+        } else if scheduler::due(schedule, now, None) {
+            pending = Some(now);
+        } else if start.elapsed() >= Duration::from_secs(125) {
+            break;
+        }
+        if let Some(slot) = pending.filter(|_| setup::run_lock(&paths.config_dir).is_ok()) {
+            let engine = Engine::new(paths.clone(), |_| {})?;
+            if engine.tick(slot) {
+                return engine.wait_for_companion_run();
+            }
+            break;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
 }
 
 pub fn run() {
@@ -399,9 +475,20 @@ pub fn run() {
     let auto_wake = std::env::args_os()
         .skip(1)
         .any(|arg| arg == "--auto-wake" || arg == "--run-scheduled");
-    let allow_scheduling = system_ops::is_standard_process();
-    if auto_wake && !allow_scheduling {
-        return;
+    let standard = system_ops::is_standard_process();
+    if auto_wake && !standard {
+        let Ok(paths) = Paths::discover() else { return };
+        if std::env::var_os("CHAINPILOT_CONFIG_DIR").is_some()
+            || !paths
+                .load_config()
+                .is_ok_and(|cfg| scheduling_allowed(standard, &cfg) && cfg.schedule.enabled)
+        {
+            return;
+        }
+        if setup::lock(&paths.config_dir).is_err() {
+            let _ = companion_wake(paths);
+            return;
+        }
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(move |app, args, _| {
@@ -422,7 +509,7 @@ pub fn run() {
             let generation = Arc::new(AtomicU64::new(0));
             app.manage(generation.clone());
             let paths = Paths::discover().map_err(std::io::Error::other)?;
-            app.manage(setup::lock(&paths.config_dir).map_err(std::io::Error::other)?);
+            app.manage(setup::session_lock(&paths.config_dir).map_err(std::io::Error::other)?);
             let engine = Engine::new(paths, move |event| match event {
                 Event::Changed => {
                     let _ = handle.emit("chainpilot:changed", ());
@@ -505,7 +592,7 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            if allow_scheduling {
+            if scheduling_allowed(standard, &engine.snapshot().config) {
                 let handle = app.handle().clone();
                 thread::spawn(move || {
                     let started = std::time::Instant::now();
@@ -544,6 +631,7 @@ pub fn run() {
             launch_guide,
             open_setup_location,
             setup_guide,
+            dashboard_health,
             get_state,
             save_config,
             set_window_theme,

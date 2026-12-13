@@ -25,6 +25,7 @@ pub struct Command {
 #[derive(Deserialize, Serialize)]
 pub struct Entry {
     pub id: String,
+    pub requires_admin: bool,
     pub name: String,
     pub tool: String,
     game_files: Vec<String>,
@@ -52,6 +53,8 @@ pub struct Match {
     pub state: &'static str,
     pub selected: bool,
     pub interactive_only: bool,
+    pub requires_admin: bool,
+    pub step_ids: Vec<String>,
     pub release: serde_json::Value,
     pub markers: Vec<String>,
 }
@@ -73,11 +76,19 @@ pub fn local(path: &Path) -> bool {
             .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
-fn regular(path: &Path, dir: bool) -> bool {
+pub(super) fn regular(path: &Path, dir: bool) -> bool {
     // Do not recurse into junctions/cloud placeholders.
     path.symlink_metadata().is_ok_and(|m| {
         m.file_attributes() & 0x400 == 0 && if dir { m.is_dir() } else { m.is_file() }
     })
+}
+
+pub(super) fn fixed_local_file(path: &Path) -> bool {
+    let Some(root) = path.ancestors().last() else {
+        return false;
+    };
+    (unsafe { GetDriveTypeW(crate::job_runner::wide(root).as_ptr()) == 3 })
+        && path.ancestors().skip(1).all(|dir| regular(dir, true))
 }
 
 fn standard_roots() -> Vec<PathBuf> {
@@ -276,21 +287,77 @@ impl Entry {
     }
 }
 
-// These upstream entry points self-elevate and exit, or require an
-// administrator token at process creation. Do not count the stub as a run.
-pub fn interactive(step: &StepConfig) -> bool {
-    let Some(name) = Path::new(&step.command).file_name() else {
-        return false;
-    };
-    match step.id.as_str() {
-        "cp.zzz" => {
-            name.eq_ignore_ascii_case("OneDragon-RuntimeLauncher.exe")
-                || name.eq_ignore_ascii_case("OneDragon-Launcher.exe")
-        }
-        "cp.genshin" => name.eq_ignore_ascii_case("BetterGI.exe"),
-        "cp.nte" => name.eq_ignore_ascii_case("ok-nte.exe"),
-        _ => false,
+// Match explicit IDs first. Never use heuristics to replace a command or grant UAC.
+pub fn game_id(step: &StepConfig) -> Option<&'static str> {
+    const GAMES: [(&str, &[&str]); 6] = [
+        (
+            "starrail",
+            &[
+                "星铁",
+                "星穹铁道",
+                "三月七",
+                "starrail",
+                "star rail",
+                "march7th",
+                "m7a",
+            ],
+        ),
+        (
+            "genshin",
+            &["原神", "genshin", "yuanshen", "bettergi", "bgi"],
+        ),
+        ("ww", &["鸣潮", "ok-ww", "wuthering waves"]),
+        ("nte", &["异环", "ok-nte", "htgame"]),
+        ("bh3", &["崩坏3", "崩坏三", "bh3", "mab"]),
+        ("zzz", &["绝区零", "zzz", "zenlesszonezero", "onedragon"]),
+    ];
+    let id = step.id.to_lowercase();
+    let suffix = id
+        .strip_prefix("cp.")
+        .or_else(|| {
+            id.split_once('-')
+                .filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                .map(|(_, s)| s)
+        })
+        .unwrap_or(&id);
+    if let Some((game, _)) = GAMES.iter().find(|(game, _)| *game == suffix) {
+        return Some(game);
     }
+    for value in [
+        step.name.as_str(),
+        step.command.as_str(),
+        step.setup_game.as_deref().unwrap_or_default(),
+    ] {
+        let text = value.to_lowercase();
+        for (game, patterns) in GAMES {
+            if text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|t| t == game)
+                || patterns.iter().any(|p| {
+                    if p.is_ascii() && p.len() <= 3 {
+                        text.split(|c: char| !c.is_ascii_alphanumeric())
+                            .any(|t| t == *p)
+                    } else {
+                        text.contains(p)
+                    }
+                })
+            {
+                return Some(game);
+            }
+        }
+    }
+    None
+}
+
+pub fn interactive(step: &StepConfig) -> bool {
+    static ADMIN: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        entries()
+            .into_iter()
+            .filter(|e| e.requires_admin)
+            .map(|e| e.id)
+            .collect()
+    });
+    game_id(step).is_some_and(|game| ADMIN.iter().any(|id| id == game))
 }
 
 // A trial may request UAC only for the fixed adapter and its original arguments.
@@ -304,16 +371,20 @@ pub fn trial_allowed(step: &StepConfig) -> bool {
         || step.pre_command.is_some()
         || step.post_command.is_some()
         || !step.cleanup_processes.is_empty()
-        || step.working_dir.as_deref().map(Path::new) != path.parent()
+        || step.setup_game.is_none()
     {
         return false;
     }
     entries().iter().any(|entry| {
         step.id == format!("cp.{}", entry.id)
             && entry
-                .commands
-                .iter()
-                .any(|cmd| path.ends_with(Path::new(&cmd.exe)) && cmd.args == step.args)
+                .previous_root(step)
+                .and_then(|root| entry.build(&root))
+                .is_some_and(|expected| {
+                    expected.command.eq_ignore_ascii_case(&step.command)
+                        && expected.args == step.args
+                        && expected.working_dir == step.working_dir
+                })
     })
 }
 
@@ -425,23 +496,19 @@ pub fn scan(config: &Config, req: &Request) -> Result<Vec<Match>> {
         } else {
             None
         };
-        // Recognize legacy numbered wrappers even when the helper lives behind
-        // an administrator-owned launcher and its installation isn't readable.
-        let manual = existing.is_some_and(|s| s.setup_game.is_none())
-            || existing.is_none()
-                && config.steps.iter().any(|s| {
-                    let numbered = s.id.split_once('-').is_some_and(|(number, suffix)| {
-                        !number.is_empty()
-                            && number.bytes().all(|c| c.is_ascii_digit())
-                            && suffix == id
-                    });
-                    numbered
-                        || s.id == *id
-                        || step
-                            .as_ref()
-                            .is_some_and(|v| v.command.eq_ignore_ascii_case(&s.command))
-                });
-        let needs_consent = existing.or(step.as_ref()).is_some_and(interactive);
+        let step_ids: Vec<_> = config
+            .steps
+            .iter()
+            .filter(|s| {
+                game_id(s) == Some(id.as_str())
+                    || step
+                        .as_ref()
+                        .is_some_and(|v| v.command.eq_ignore_ascii_case(&s.command))
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        let manual = existing.map_or(!step_ids.is_empty(), |s| s.setup_game.is_none());
+        let needs_consent = entry.requires_admin && !config.schedule.allow_elevated;
         let state = if !selected {
             "skipped"
         } else if manual {
@@ -493,6 +560,8 @@ pub fn scan(config: &Config, req: &Request) -> Result<Vec<Match>> {
             state,
             selected,
             interactive_only: needs_consent,
+            requires_admin: entry.requires_admin,
+            step_ids,
             release: entry.release,
             markers: entry.commands.into_iter().map(|c| c.exe).collect(),
         });

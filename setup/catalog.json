@@ -1,6 +1,7 @@
 [
   {
     "id": "zzz",
+    "requires_admin": false,
     "name": "绝区零",
     "tool": "一条龙",
     "game_files": [
@@ -33,7 +34,7 @@
       }
     ],
     "minutes": 90,
-    "hint": "完成一条龙首次初始化，确认手柄驱动和游戏路径。启动器会请求管理员权限，试跑时请留在电脑前。",
+    "hint": "完成一条龙首次初始化，确认手柄驱动和游戏路径。试跑时请留在电脑前核对运行结果。",
     "release": {
       "repo": "OneDragon-Anything/ZenlessZoneZero-OneDragon",
       "tag": "v2.6.2",
@@ -46,6 +47,7 @@
   },
   {
     "id": "genshin",
+    "requires_admin": true,
     "name": "原神",
     "tool": "BetterGI",
     "game_files": [
@@ -83,6 +85,7 @@
   },
   {
     "id": "starrail",
+    "requires_admin": true,
     "name": "崩坏：星穹铁道",
     "tool": "三月七",
     "game_files": [
@@ -125,6 +128,7 @@
   },
   {
     "id": "ww",
+    "requires_admin": true,
     "name": "鸣潮",
     "tool": "ok-ww",
     "game_files": [
@@ -163,7 +167,7 @@
       }
     ],
     "minutes": 160,
-    "hint": "在 ok-ww 中核对游戏路径、日常任务与结束后退出。从游戏完全关闭的状态试跑，若提示需要管理员权限，请保留停用。默认下载国服完整包。",
+    "hint": "在 ok-ww 中核对游戏路径、日常任务与结束后退出。从游戏完全关闭的状态试跑，定时运行需授权管理员唤醒。默认下载国服完整包。",
     "release": {
       "repo": "ok-oldking/ok-wuthering-waves",
       "tag": "v3.8.28",
@@ -176,6 +180,7 @@
   },
   {
     "id": "nte",
+    "requires_admin": true,
     "name": "异环",
     "tool": "ok-nte",
     "game_files": [
@@ -234,6 +239,7 @@
   },
   {
     "id": "bh3",
+    "requires_admin": true,
     "name": "崩坏3",
     "tool": "MAA_bbb",
     "game_files": [

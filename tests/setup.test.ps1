@@ -53,6 +53,8 @@ try {
     Assert-SetupFailure { Remove-WorkDirectory $bundle $parent } '临时目录不匹配'
     Assert-SetupFailure { Get-LocalDirectory 'C:\' } '整个磁盘'
     Assert-SetupFailure { Get-LocalDirectory '\\server\share\tools' } '绝对路径'
+    Assert-SetupTest ((Get-LocalDirectory 'D:\ChainPilot\') -eq 'D:\ChainPilot') '自定义安装目录规范化失败'
+    Assert-SetupTest ((Get-LocalDirectory ($app+'\')) -eq $app) '带空格的安装目录规范化失败'
     # Exercise fresh package configuration without executing a helper or using the network.
     foreach ($id in 'genshin','zzz') {
         $fake=Join-Path $work "fake-$id"
@@ -101,7 +103,9 @@ try {
     foreach ($file in 'StarRail.exe','m7a.exe') {
         [IO.File]::WriteAllText((Join-Path $sample $file),'not executable')
     }
-    $opts=@{InstallDir=$app;Isolated=$true;Json=$true}
+    $opts=@{InstallDir=($app+'\');Isolated=$true;Json=$true}
+    Assert-SetupFailure { & $installScript @opts -Mode Apply -AllowElevatedWake } 'AllowElevatedWake'
+    Assert-SetupFailure { & $installScript @opts -Mode Wake -AllowElevatedWake } '隔离测试'
     Write-Host 'Testing isolated plan and first installation...'
     $plan=& $installScript @opts -Mode Plan -Roots $sample | ConvertFrom-Json
     Assert-SetupTest (!$plan.app_installed -and !(Test-Path -LiteralPath $app) -and !(Test-Path -LiteralPath $config)) '检查阶段修改了安装或配置'
@@ -111,7 +115,7 @@ try {
     Assert-SetupTest ($main.app_installed -and !(Test-Path -LiteralPath $config)) '仅安装程序时不应生成步骤'
     Assert-SetupFailure {& $installScript @opts -Mode Apply -AppOnly -InstallTools} 'AppOnly'
     $a=& $installScript @opts -Mode Apply -Roots $sample | ConvertFrom-Json
-    Assert-SetupTest ($a.next_actions.action -contains 'sign_in_and_test') '缺少用户试跑提示'
+    Assert-SetupTest ($a.next_actions.action -contains 'interactive_trial_only' -and !$a.report.schedule.allow_elevated) '缺少用户试跑提示'
     Assert-SetupTest ($a.app_installed -and $a.report.step_count -eq 1 -and !$a.report.enabled_count -and !$a.report.schedule.enabled) '新安装应默认停用'
     Write-Host 'Testing replay, activation and rollback...'
     $localScript=Join-Path $app 'setup.ps1'
@@ -119,7 +123,11 @@ try {
     Assert-SetupTest (!$b.report.changes.Count -and $b.report.step_count -eq 1) '重复安装改变了配置'
     Assert-SetupFailure {& $localScript @opts -Mode Apply -EnableWake} '隔离测试'
     Assert-SetupFailure {& $localScript @opts -Mode Apply -Weekdays 3 -Daily} '只能选一种'
-    $c=& $localScript @opts -Mode Apply -Games starrail -Ready starrail -Time '06:07' -Weekdays 5,1,5 | ConvertFrom-Json
+    Assert-SetupFailure { & $localScript @opts -Mode Apply -Games starrail -Ready starrail } 'AllowElevatedWake'
+    foreach ($file in 'ZenlessZoneZero.exe','OneDragon-Launcher.exe') {
+        [IO.File]::WriteAllText((Join-Path $sample $file),'not executable')
+    }
+    $c=& $localScript @opts -Mode Apply -Roots $sample -Games zzz -Ready zzz -Time '06:07' -Weekdays 5,1,5 | ConvertFrom-Json
     Assert-SetupTest ($c.report.enabled_count -eq 1 -and ($c.report.schedule.weekdays -join ',') -eq '1,5' -and $c.report.schedule.time_hhmm -eq '06:07' -and !$c.report.wake_matches) '确认启用或设置时间失败'
     $d=& $localScript @opts -Mode Rollback | ConvertFrom-Json
     Assert-SetupTest ($d.report.enabled_count -eq 0 -and $d.report.schedule.time_hhmm -eq '' -and !$d.report.schedule.weekdays.Count) '配置回退失败'

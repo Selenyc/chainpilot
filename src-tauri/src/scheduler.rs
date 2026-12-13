@@ -108,6 +108,7 @@ mod tests {
             enabled: true,
             time_hhmm: "05:01".into(),
             weekdays: vec![1],
+            ..Default::default()
         };
         let wake = Utc
             .with_ymd_and_hms(2026, 12, 6, 21, 0, 0)
@@ -126,6 +127,7 @@ mod tests {
             enabled: true,
             time_hhmm: "05:00".into(),
             weekdays: vec![1],
+            ..Default::default()
         };
         let monday = Utc.with_ymd_and_hms(2026, 12, 7, 5, 0, 59).unwrap();
         assert!(due(&schedule, monday, None));

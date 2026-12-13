@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { trialPassed, checklist, addDetected, activateDetected, wakeDetails } from '../src/guide-model.ts'
+import { trialPassed, checklist, addDetected, activateDetected, readiness, wakeDetails } from '../src/guide-model.ts'
 import { newStep } from '../src/model.ts'
 
 const item = { id: 'ww', state: 'available', games: ['example'], tools: ['demo'],
@@ -38,7 +38,7 @@ test('empty schedule does not invent a wake time', () => {
 test('wake check handles previous-day rotation, missing task and wrong program', () => {
   const slot = { enabled: true, weekdays: [1,7], time_hhmm: '00:00' }
   const wake = { enabled: true, exists: true, current_install: true, wake_to_run: true,
-    next_run: '2026-12-13T23:59:00', requires_update: false, time: '23:59', days_of_week: [6,7] }
+    run_level: 'LeastPrivilege', next_run: '2026-12-13T23:59:00', requires_update: false, time: '23:59', days_of_week: [6,7] }
   assert.deepEqual(wakeDetails(slot, wake), { time: '23:59', mismatch: false, matches: true })
   assert.equal(wakeDetails(slot, { ...wake, current_install: false }).matches, false)
   assert.equal(wakeDetails(slot, { ...wake, next_run: null }).matches, false)
@@ -81,4 +81,19 @@ test('trial after setup changes needs a fresh successful result', () => {
   assert.equal(trialPassed(mark, 'next', 'failed'), false)
   assert.equal(trialPassed(mark, 'next', 'succeeded'), true)
   assert.equal(trialPassed({ ...mark, login: false }, 'next', 'succeeded'), false)
+})
+
+test('admin games need opt-in and matching Windows registration', () => {
+  const schedule = { enabled: true, weekdays: [], time_hhmm: '06:30', allow_elevated: true }
+  const wake = { enabled: true, exists: true, current_install: true, wake_to_run: true, run_level: 'HighestAvailable',
+    next_run: '2026-12-14T06:29:00', requires_update: false, time: '06:29', days_of_week: [] }
+  const config = { schedule, steps: [{ id: '04-genshin', enabled: true }] }
+  const health = { games: [{ step: '04-genshin', game: 'genshin', admin: true }], warnings: [], missing: [], diagnostics: [], wake }
+  assert.equal(wakeDetails(schedule, wake).matches, true)
+  assert.equal(readiness(config, health).count, 1)
+  assert.equal(readiness(config, { ...health, missing: [1] }).count, 0)
+  assert.equal(wakeDetails({ ...schedule, allow_elevated: false }, wake).mismatch, true)
+  wake.run_level = 'LeastPrivilege'
+  assert.equal(wakeDetails(schedule, wake).mismatch, true)
+  assert.equal(readiness(config, health).count, 0)
 })
