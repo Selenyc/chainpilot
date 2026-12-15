@@ -249,6 +249,7 @@ fn plan(raw: &mut Value, req: &Request, found: &[catalog::Match]) -> Result<Vec<
             raw["schedule"] = json!(cfg.schedule);
         }
         raw["schedule"]["enabled"] = json!(true);
+        raw["schedule"]["manual_only"] = json!(false);
         changed.push("schedule".to_string());
     }
     validated(raw)?;
@@ -386,7 +387,7 @@ pub fn warnings(
     let mut warnings = Vec::new();
     let schedule = &config.schedule;
     let admin = config.steps.iter().any(|s| s.enabled && interactive(s));
-    if admin && !schedule.allow_elevated {
+    if admin && !schedule.allow_elevated && !schedule.manual_only {
         warnings.push("已启用需提权游戏。请在设置中允许管理员权限无人值守运行并重新登记 Windows 唤醒，或停用这些步骤。".into());
     }
     if wake.is_some_and(|w| {
@@ -394,6 +395,7 @@ pub fn warnings(
     }) {
         warnings.push("DailyWake 权限与设置不一致，请重新登记 Windows 唤醒或移除旧任务。".into());
     } else if admin
+        && !schedule.manual_only
         && schedule.allow_elevated
         && !wake.is_some_and(|w| {
             schedule.enabled && w.matches(&schedule.time_hhmm, &schedule.weekdays, true)
@@ -447,20 +449,6 @@ pub fn open_location(config: &Config, id: &str, website: bool) -> Result<()> {
         return Err("请先确认唯一的助手目录".into());
     }
     system_ops::open_path(&item.tools[0])
-}
-
-pub fn guide_keys(config: &Config, dir: &Path) -> Result<Value> {
-    let profile = hash(dir.as_os_str().as_encoded_bytes());
-    let mut keys = BTreeMap::new();
-    for step in &config.steps {
-        let mut copy = step.clone();
-        copy.enabled = false;
-        keys.insert(
-            &step.id,
-            hash(&serde_json::to_vec(&copy).map_err(|e| e.to_string())?),
-        );
-    }
-    Ok(json!({"profile": profile, "steps": keys}))
 }
 
 pub fn guide(config: &Config) -> Result<Vec<catalog::Match>> {

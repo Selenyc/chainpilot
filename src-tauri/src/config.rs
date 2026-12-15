@@ -72,6 +72,7 @@ fn deserialize_steps<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ScheduleConfig {
+    pub manual_only: bool,
     #[serde(default)]
     pub allow_elevated: bool,
     pub enabled: bool,
@@ -83,6 +84,7 @@ impl Default for ScheduleConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            manual_only: false,
             allow_elevated: false,
             time_hhmm: "".into(),
             weekdays: vec![],

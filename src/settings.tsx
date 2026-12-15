@@ -165,7 +165,7 @@ export function Settings({ section, config, save, pending, flash }: {
           <p>运行结束后会尽力恢复静音、HDR 和蓝牙。应用被强制结束或设备发生变动时，可能无法恢复。</p>
         </SettingsCard>
         <SettingsCard title="定时调度与休眠唤醒" icon="calendar">
-          <ToggleRow label="启用定时运行" value={draft.schedule.enabled} change={enabled => schedule({ enabled })} />
+          <ToggleRow label="启用定时运行" value={draft.schedule.enabled} change={enabled => schedule({ enabled, manual_only: !enabled })} />
           <Field label="运行时间（北京时间）"><input type="time" required={enabled} value={draft.schedule.time_hhmm}
             onChange={event => schedule({ time_hhmm: event.target.value })} /></Field>
           <div className="field"><span>运行星期</span><div className="days">

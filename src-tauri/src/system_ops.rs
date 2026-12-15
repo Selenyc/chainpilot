@@ -490,6 +490,40 @@ pub fn remove_wake_task() -> Result<WakeTaskStatus> {
     Ok(status)
 }
 
+pub fn wait_for_exit(pid: u32) {
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if !handle.is_null() {
+        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
+        unsafe { WaitForSingleObject(process.as_raw_handle(), 5000) };
+    }
+}
+
+pub fn relaunch_admin(parameters: &str) -> Result<bool> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let _com = ComApartment::enter().map_err(|e| e.to_string())?;
+    let verb = wide("runas");
+    let file = wide(&exe);
+    let args = wide(parameters);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            args.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result > 32 {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(1223) {
+        return Ok(false);
+    }
+    Err(format!("无法以管理员身份重启（{result}） · {error}"))
+}
+
 fn request_uac(
     program: &Path,
     parameters: &str,

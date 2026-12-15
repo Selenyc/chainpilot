@@ -11,7 +11,8 @@ import type { Config, LogLine, MatrixCell, Snapshot, Theme } from './model.ts'
 import { Pipeline } from './pipeline.tsx'
 import { Guide } from './guide.tsx'
 import { Settings } from './settings.tsx'
-import { Empty, errorText, Icon, IconButton } from './ui.tsx'
+import { needsRestart, wakeDetails } from './guide-model.ts'
+import { Dialog, Empty, errorText, Icon, IconButton } from './ui.tsx'
 import './style.css'
 
 const pages = {
@@ -43,6 +44,7 @@ function applyTheme(theme: Theme) {
 }
 
 function App() {
+  const [adminPrompt, setAdminPrompt] = useState<boolean | null>(null)
   const [guideSection, setGuideSection] = useState('')
   const [page, setPage] = useState<Page>('today')
   const [state, setState] = useState<Snapshot | null>(null)
@@ -169,7 +171,18 @@ function App() {
     }, '任务链已保存')
   }
 
+  const restart = () => perform(async () => {
+    setAdminPrompt(null)
+    if (!await call('relaunch_as_admin', { guide: page === 'guide' })) flash('已保留当前窗口')
+  })
+
   const run: Run = (trigger, stepId) => perform(async () => {
+    if (state && needsRestart(state.is_elevated, state.requires_admin, trigger)) {
+      const schedule = state.config.schedule
+      const wake = await call('get_wake_task_status').catch(() => null)
+      setAdminPrompt(schedule.allow_elevated && wakeDetails(schedule, wake).matches)
+      return
+    }
     await call('start_run', { trigger, stepId: stepId ?? null })
     await refresh()
   })
@@ -207,15 +220,24 @@ function App() {
       {!state && <Empty icon="bolt" title={message?.kind === 'error' ? '读取状态失败' : '正在读取运行状态…'}>
         {message?.kind === 'error' && <button onClick={() => void refresh().catch(report)}><Icon name="refresh" />重新连接</button>}
       </Empty>}
+      {adminPrompt !== null && <Dialog title="手动运行需要管理员权限" close={() => setAdminPrompt(null)}>
+        <div className="dialog-content">
+          <p>{adminPrompt ? '你的定时唤醒已就绪，不受影响。只是当前双击打开的是普通权限窗口，无法直接手动运行需提权游戏。'
+            : '链里包含需管理员权限的游戏，当前普通窗口无法直接运行整条链。'}</p>
+          <p>重启后请再点一次运行。</p>
+          <div className="actions"><button onClick={() => setAdminPrompt(null)}>取消</button>
+            <button className="primary" disabled={pending || active} onClick={restart}>以管理员身份重启</button></div>
+        </div>
+      </Dialog>}
       {state && page === 'guide' && <Guide state={state} pending={pending} save={save}
-        run={run} home={() => { setPage('today'); window.scrollTo(0, 0) }}
+        restart={restart} logs={() => setPage('logs')} run={run} home={() => { setPage('today'); window.scrollTo(0, 0) }}
         settings={section => { setGuideSection(section ?? ''); setPage('settings') }} tasks={() => setPage('tasks')} report={report} />}
       {state && page === 'today' &&
         <button className="guide-entry panel" onClick={() => setPage('guide')}>
           <Icon name="target" /><strong>{state.config.steps.length ? '游戏配置与试跑' : '首次使用链航'}</strong>
           <span>查看进度，继续上次配置或检查运行方式</span><b>打开新手指引 →</b>
         </button>}
-      {state && page === 'today' && <Dashboard state={state} now={now} pending={pending} run={run} inspect={inspect}
+      {state && page === 'today' && <Dashboard restart={restart} state={state} now={now} pending={pending} run={run} inspect={inspect}
         edit={() => setPage('tasks')} abort={() => perform(() => call('abort_run'))} />}
       {state && page === 'history' && <History today={today} records={state.history} inspect={inspect}
         revision={JSON.stringify([state.history[0]?.id, state.config.steps.map(step => [step.id, step.name, step.group, step.icon, step.accent_color, step.avatar_path])])}

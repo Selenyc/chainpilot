@@ -19,8 +19,8 @@ const metrics = [
   { key: 'aborted', label: '已中止', icon: 'stop', tone: 'aborted' },
 ] as const
 
-export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
-  state: Snapshot; now: number; pending: boolean; run: Run; abort: () => void; inspect: Inspect; edit: () => void
+export function Dashboard({ state, now, pending, run, restart, abort, inspect, edit }: {
+  state: Snapshot; now: number; pending: boolean; run: Run; restart: () => void; abort: () => void; inspect: Inspect; edit: () => void
 }) {
   const date = new Date(now)
   const today = beijingDateKey(date)
@@ -57,6 +57,12 @@ export function Dashboard({ state, now, pending, run, abort, inspect, edit }: {
 
   return <>
     <section className="panel environment-status" aria-label="定时体检">
+      <div className="window-access">
+        {state.is_elevated ? <strong>管理员模式</strong> : <>
+          <span>普通权限窗口</span>
+          <button disabled={locked} onClick={restart}>以管理员重启</button>
+        </>}
+      </div>
       <div className="status-grid">
         <div className="hardware-tile"><span>定时状态</span><strong>{healthSummary?.timer ?? fallback}</strong></div>
         <div className="hardware-tile"><span>Windows 唤醒权限等级</span><strong>{health ? wakeLevel(health.wake) : fallback}</strong></div>

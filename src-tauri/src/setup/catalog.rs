@@ -323,12 +323,30 @@ pub fn game_id(step: &StepConfig) -> Option<&'static str> {
     if let Some((game, _)) = GAMES.iter().find(|(game, _)| *game == suffix) {
         return Some(game);
     }
+    if ["prepare", "update", "finish", "cleanup"]
+        .iter()
+        .any(|key| id.contains(key))
+        || std::iter::once(&step.command).chain(&step.args).any(|arg| {
+            matches!(
+                arg.trim_matches('"')
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "01_cleanup.py" | "02_update.py" | "99_finish.py"
+            )
+        })
+    {
+        return None;
+    }
     for value in [
         step.name.as_str(),
         step.command.as_str(),
         step.setup_game.as_deref().unwrap_or_default(),
     ] {
         let text = value.to_lowercase();
+        let mut found = None;
         for (game, patterns) in GAMES {
             if text
                 .split(|c: char| !c.is_ascii_alphanumeric())
@@ -342,8 +360,13 @@ pub fn game_id(step: &StepConfig) -> Option<&'static str> {
                     }
                 })
             {
-                return Some(game);
+                if found.replace(game).is_some() {
+                    return None;
+                }
             }
+        }
+        if found.is_some() {
+            return found;
         }
     }
     None

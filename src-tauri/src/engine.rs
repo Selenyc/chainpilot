@@ -111,6 +111,8 @@ pub struct Countdown {
 
 #[derive(Serialize)]
 pub struct Snapshot {
+    pub is_elevated: bool,
+    pub requires_admin: bool,
     pub config: Config,
     pub running: bool,
     pub stopping: bool,
@@ -201,6 +203,7 @@ struct State {
     post: Option<Pending>,
     logs: VecDeque<LogLine>,
     seq: u64,
+    restarting: bool,
     quitting: bool,
 }
 
@@ -298,6 +301,7 @@ impl Engine {
                 post: None,
                 logs: VecDeque::new(),
                 seq: 0,
+                restarting: false,
                 quitting: false,
             }),
             emit: Box::new(emit),
@@ -317,6 +321,12 @@ impl Engine {
         let state = self.state.lock().unwrap();
         let remote = state.companion.as_ref();
         Snapshot {
+            is_elevated: !self.standard,
+            requires_admin: state
+                .config
+                .steps
+                .iter()
+                .any(|s| s.enabled && crate::setup::interactive(s)),
             config: state.config.clone(),
             running: state.active.is_some() || remote.is_some(),
             stopping: remote.is_some_and(|r| r.stopping)
@@ -471,7 +481,7 @@ impl Engine {
     }
 
     fn prepare(&self, state: &mut State, trigger: Trigger, id: Option<&str>) -> Result<RunPlan> {
-        if state.quitting || state.active.is_some() || state.post.is_some() {
+        if state.restarting || state.quitting || state.active.is_some() || state.post.is_some() {
             return Err("任务链正忙，请等待当前任务或倒计时结束".into());
         }
         let lease = crate::setup::run_lock(&self.paths.config_dir)?;
@@ -547,7 +557,7 @@ impl Engine {
             && steps.iter().any(crate::setup::interactive)
             && self.standard
         {
-            return Err("此链含需提权游戏。请单步试跑，或开启管理员无人值守并登记最高可用权限的 Windows 唤醒。".into());
+            return Err("当前窗口为普通权限，无法直接运行含需提权游戏的整条链。请点击「以管理员身份重启」后再手动运行，或等待 Windows 定时自动唤醒。".into());
         }
         let started_at = Utc::now();
         let id = format!(
@@ -627,6 +637,30 @@ impl Engine {
                 );
             }
         }
+    }
+
+    // Keep a tray click or a scheduled tick from starting a chain during UAC.
+    pub fn relaunch_as_admin(&self, launch: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        if !self.standard {
+            return Ok(false);
+        }
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.restarting
+                || state.quitting
+                || state.active.is_some()
+                || state.companion.is_some()
+                || state.post.is_some()
+            {
+                return Err("请等当前任务结束后再重启".into());
+            }
+            state.restarting = true;
+        }
+        let result = launch();
+        if !matches!(result, Ok(true)) {
+            self.state.lock().unwrap().restarting = false;
+        }
+        result
     }
 
     pub fn begin_quit(&self) {
@@ -773,7 +807,11 @@ impl Engine {
         if scheduler::due(&state.config.schedule, now, state.consumed) {
             state.pending_schedule = date;
         }
-        if state.pending_schedule != date || state.active.is_some() || state.post.is_some() {
+        if state.restarting
+            || state.pending_schedule != date
+            || state.active.is_some()
+            || state.post.is_some()
+        {
             return false;
         }
         let started = self
@@ -1482,6 +1520,29 @@ mod tests {
         assert_eq!(history[0].status, Status::Warning);
         assert_eq!(history[0].succeeded, 0);
         assert_eq!(history[0].steps[0].status, Status::Warning);
+    }
+
+    #[test]
+    fn restart_cancellation_preserves_window_and_manual_permission_guard() {
+        let (_dir, mut engine) = engine();
+        engine.state.lock().unwrap().config.steps = vec![step("04-genshin", "exit /b 0")];
+        assert!(!engine.snapshot().is_elevated);
+        assert!(engine.snapshot().requires_admin);
+        assert!(!engine
+            .relaunch_as_admin(|| {
+                assert!(engine.relaunch_as_admin(|| panic!()).is_err());
+                Ok(false)
+            })
+            .unwrap());
+        assert!(engine
+            .start(Trigger::Manual, None)
+            .unwrap_err()
+            .contains("当前窗口为普通权限"));
+        assert!(engine.relaunch_as_admin(|| Err("失败".into())).is_err());
+        assert!(engine.relaunch_as_admin(|| Ok(true)).unwrap());
+        Arc::get_mut(&mut engine).unwrap().standard = false;
+        assert!(engine.snapshot().is_elevated);
+        assert!(!engine.relaunch_as_admin(|| panic!()).unwrap());
     }
 
     #[test]

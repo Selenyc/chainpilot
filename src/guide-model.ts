@@ -2,7 +2,7 @@ import type { Config, Step, WakeTaskStatus } from './model.ts'
 
 export const guideLabels = {
   missing_game: '未找到游戏', missing_tool: '缺少助手', choose_game: '多个游戏目录', choose_tool: '多个助手目录',
-  pending: '待确认', enabled: '已启用', broken: '路径失效', existing: '已有手工步骤', available: '可添加', skipped: '跳过',
+  pending: '待确认', enabled: '已启用', broken: '路径失效', existing: '已添加', available: '可添加', skipped: '跳过',
 } as const
 
 export interface SetupDiagnostic {
@@ -14,7 +14,6 @@ export interface SetupDiagnostic {
 }
 
 export interface GuideReport {
-  keys: { profile: string; steps: Record<string, string> }
   missing: number[]
   items: GuideItem[]
   diagnostics: SetupDiagnostic[]
@@ -65,46 +64,19 @@ export function addDetected(config: Config, item: GuideItem): Config {
   return { ...config, steps: [...config.steps, { ...step, enabled: false }] }
 }
 
-export function activateDetected(config: Config, item: GuideItem): Config {
-  const candidate = item.step
-  const old = config.steps.find(step => step.id === candidate?.id)
-  if (item.interactive_only || (item.requires_admin && !config.schedule.allow_elevated) || item.state !== 'pending' || !old || !candidate || old.enabled || old.command !== candidate.command ||
-      old.setup_game !== candidate.setup_game || old.working_dir !== candidate.working_dir || JSON.stringify(old.args) !== JSON.stringify(candidate.args) ||
-      old.pre_command || old.post_command || old.cleanup_processes.length) {
-    throw new Error('步骤已修改，请到任务链检查命令后手动启用。')
-  }
-  return { ...config, steps: config.steps.map(s => s === old ? { ...old, enabled: true } : s) }
+export function guideProgress(config: Config, missing: number[] | undefined, admin: boolean, wake: WakeTaskStatus | null) {
+  const { steps, schedule } = config
+  const enabled = steps.filter(s => s.enabled)
+  const broken = steps.filter((s, i) => s.enabled && missing?.includes(i + 1))
+  const pathsReady = !!missing && enabled.length > 0 && !broken.length
+  const { matches, mismatch, time } = wakeDetails(schedule, wake)
+  const modeReady = schedule.enabled ? !admin || (schedule.allow_elevated && matches) : !!schedule.manual_only
+  const initial = !pathsReady ? 0 : !modeReady ? 1 : 2
+  return { enabled, broken, pathsReady, modeReady, initial, matches, mismatch, time }
 }
 
-export interface GuideMarks {
-  manual?: boolean
-  environment?: boolean
-  notification?: boolean
-  finish?: boolean
-  wake?: boolean
-  games?: Record<string, { login?: boolean; tasks?: boolean; skip?: boolean; baseline?: string; verified?: boolean }>
-}
-
-export function trialPassed(mark: NonNullable<GuideMarks['games']>[string], id?: string, status?: string) {
-  return !!(mark.login && mark.tasks && id && mark.baseline !== undefined && id !== mark.baseline && status === 'succeeded')
-}
-
-type Readiness = { path: boolean; login: boolean; tasks: boolean; tested: boolean; enabled: boolean }
-
-export function checklist(rows: Readiness[], environment: boolean, mode: boolean) {
-  const all = (key: keyof Readiness) => rows.length > 0 && rows.every(row => row[key])
-  const entries = [
-    { title: '核对运行环境', done: environment, target: 'environment' },
-    { title: '添加游戏', done: !!rows.length, target: 'games' },
-    { title: '检查游戏与助手路径', done: all('path'), target: 'games' },
-    { title: '登录账号', done: all('login'), target: 'trials' },
-    { title: '选择助手任务', done: all('tasks'), target: 'trials' },
-    { title: '试跑并核对结果', done: all('tested'), target: 'trials' },
-    { title: '启用步骤', done: all('enabled'), target: 'trials' },
-    { title: '选择运行方式', done: mode, target: 'mode' },
-  ]
-  const count = entries.filter(e => e.done).length
-  return { entries, count, complete: count === entries.length }
+export function needsRestart(elevated: boolean, admin: boolean, trigger: string) {
+  return !elevated && admin && trigger !== 'single'
 }
 
 export interface DashboardHealth extends Pick<GuideReport, 'missing' | 'diagnostics' | 'warnings'> {

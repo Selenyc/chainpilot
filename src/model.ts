@@ -35,7 +35,7 @@ export interface NotificationConfig {
 
 export interface Config {
   steps: Step[]
-  schedule: { enabled: boolean; allow_elevated: boolean; time_hhmm: string; weekdays: number[] }
+  schedule: { manual_only: boolean; enabled: boolean; allow_elevated: boolean; time_hhmm: string; weekdays: number[] }
   post_action: { action: Action; countdown_secs: number }
   notification: NotificationConfig
   autostart: boolean
@@ -88,6 +88,8 @@ export interface LogLine {
 }
 
 export interface Snapshot {
+  is_elevated: boolean
+  requires_admin: boolean
   config: Config
   running: boolean
   stopping: boolean

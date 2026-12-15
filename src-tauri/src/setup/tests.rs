@@ -370,27 +370,6 @@ fn schedule_requires_personal_choices_and_keeps_existing_times() {
 }
 
 #[test]
-fn guide_marks_follow_profile_and_command_but_survive_activation() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    pair(dir);
-    execute(dir, setup(dir, Mode::Apply)).unwrap();
-    let mut config: Config =
-        serde_json::from_value(read_config(&dir.join("config.json")).unwrap().0).unwrap();
-    let first = guide_keys(&config, dir).unwrap();
-    assert_ne!(
-        first["profile"],
-        guide_keys(&config, &dir.join("other")).unwrap()["profile"]
-    );
-    config.steps[0].enabled = true;
-    assert_eq!(first, guide_keys(&config, dir).unwrap());
-    config.steps[0].args.push("private-argument".into());
-    let changed = guide_keys(&config, dir).unwrap();
-    assert_ne!(first["steps"], changed["steps"]);
-    assert!(!changed.to_string().contains("private-argument"));
-}
-
-#[test]
 fn legacy_chains_are_recognized_without_rewriting() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -456,4 +435,34 @@ fn wake_flag_is_explicit_and_wake_only_mode_updates_schedule() {
     req.mode = Mode::Wake;
     assert_eq!(plan(&mut cfg, &req, &[]).unwrap(), ["allow_elevated"]);
     assert!(validated(&cfg).unwrap().schedule.allow_elevated);
+}
+
+#[test]
+fn maintenance_steps_are_not_games() {
+    let mut cfg: Config =
+        serde_json::from_str(include_str!("../../../config.example.json")).unwrap();
+    let mut step = cfg.steps.remove(0);
+    step.name = "检查并更新脚本（ok-ww / ok-nte / 三月七 / 崩3补丁）".into();
+    step.command = r"D:\ChainPilot\venv\Scripts\python.exe".into();
+    step.args = vec![r"D:\ChainPilot\02_update.py".into()];
+    step.id = "02-update".into();
+    assert_eq!(game_id(&step), None);
+    assert!(!interactive(&step));
+    step.id = "helper".into();
+    step.args.clear();
+    assert_eq!(game_id(&step), None);
+    step.name = "三月七".into();
+    for script in ["01_cleanup.py", "02_update.py", "99_finish.py"] {
+        step.args = vec![script.into()];
+        assert_eq!(game_id(&step), None);
+    }
+    step.args.clear();
+    for key in ["prepare", "update", "finish", "cleanup"] {
+        step.id = format!("01-{key}");
+        assert_eq!(game_id(&step), None);
+    }
+    for game in ["zzz", "genshin", "starrail", "ww", "nte", "bh3"] {
+        step.id = format!("cp.{game}");
+        assert_eq!(game_id(&step), Some(game));
+    }
 }

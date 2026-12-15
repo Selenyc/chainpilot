@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { trialPassed, checklist, addDetected, activateDetected, readiness, wakeDetails } from '../src/guide-model.ts'
+import { guideProgress, needsRestart, addDetected, readiness, wakeDetails } from '../src/guide-model.ts'
 import { newStep } from '../src/model.ts'
 
 const item = { id: 'ww', state: 'available', games: ['example'], tools: ['demo'],
@@ -18,16 +18,6 @@ test('guide adds a disabled copy once and preserves custom settings', () => {
   assert.equal(addDetected(original, { ...item, games: ['a', 'b'] }), original)
   assert.equal(addDetected(original, { ...item, tools: [] }), original)
   assert.equal(addDetected(original, { ...item, state: 'existing' }), original)
-})
-
-test('activation requires matching original command and explicit confirmation', () => {
-  const config = addDetected({ steps: [] }, item)
-  const pending = { ...item, state: 'pending' }
-  assert.equal(activateDetected(config, pending).steps[0].enabled, true)
-  assert.equal(config.steps[0].enabled, false)
-  assert.throws(() => activateDetected(config, { ...pending, interactive_only: true }))
-  config.steps[0].pre_command = 'custom'
-  assert.throws(() => activateDetected(config, pending))
 })
 
 test('empty schedule does not invent a wake time', () => {
@@ -62,25 +52,30 @@ test('pinned packages belong to the selected project and describe one portable a
   }
 })
 
-const ok = { path: true, login: true, tasks: true, tested: true, enabled: true }
-test('empty setup cannot finish, manual mode needs an explicit choice', () => {
-  assert.equal(checklist([], true, true).complete, false)
-  assert.equal(checklist([ok], true, false).count, 7)
-  assert.equal(checklist([ok], true, true).complete, true)
-})
-test('any pending game, broken path, failed trial or missing environment blocks completion', () => {
-  for (const flag of Object.keys(ok)) {
-    assert.equal(checklist([ok, { ...ok, [flag]: false }], true, true).complete, false)
-  }
-  assert.equal(checklist([ok], false, true).complete, false)
+test('guide starts at the first incomplete step and ignores disabled paths', () => {
+  const config = { schedule: { enabled: false, time_hhmm: '', weekdays: [] }, steps: [] }
+  const check = missing => guideProgress(config, missing, false, null).initial
+  assert.equal(check([]), 0)
+  config.steps.push({ enabled: true }, { enabled: false })
+  assert.equal(check(undefined), 0)
+  assert.equal(check([1]), 0)
+  assert.equal(check([2]), 1)
+  config.schedule.manual_only = true
+  assert.equal(check([2]), 2)
+  assert.equal(guideProgress(config, [], true, null).initial, 2)
+  config.schedule.enabled = true
+  config.schedule.time_hhmm = '05:01'
+  assert.equal(check([]), 2)
+  assert.equal(guideProgress(config, [], true, null).initial, 1)
 })
 
-test('trial after setup changes needs a fresh successful result', () => {
-  const mark = { login: true, tasks: true, baseline: 'previous' }
-  assert.equal(trialPassed(mark, 'previous', 'succeeded'), false)
-  assert.equal(trialPassed(mark, 'next', 'failed'), false)
-  assert.equal(trialPassed(mark, 'next', 'succeeded'), true)
-  assert.equal(trialPassed({ ...mark, login: false }, 'next', 'succeeded'), false)
+test('only ordinary windows running an admin chain prompt for restart', () => {
+  for (const trigger of ['manual', 'unfinished', 'resume']) {
+    assert.equal(needsRestart(false, true, trigger), true)
+    assert.equal(needsRestart(true, true, trigger), false)
+    assert.equal(needsRestart(false, false, trigger), false)
+  }
+  assert.equal(needsRestart(false, true, 'single'), false)
 })
 
 test('admin games need opt-in and matching Windows registration', () => {
@@ -90,6 +85,9 @@ test('admin games need opt-in and matching Windows registration', () => {
   const config = { schedule, steps: [{ id: '04-genshin', enabled: true }] }
   const health = { games: [{ step: '04-genshin', game: 'genshin', admin: true }], warnings: [], missing: [], diagnostics: [], wake }
   assert.equal(wakeDetails(schedule, wake).matches, true)
+  assert.equal(guideProgress(config, [], true, wake).initial, 2)
+  assert.equal(guideProgress(config, [], true, { ...wake, enabled: false }).initial, 1)
+  assert.equal(guideProgress(config, [], true, null).initial, 1)
   assert.equal(readiness(config, health).count, 1)
   assert.equal(readiness(config, { ...health, missing: [1] }).count, 0)
   assert.equal(wakeDetails({ ...schedule, allow_elevated: false }, wake).mismatch, true)
