@@ -11,7 +11,6 @@ import type { Config, LogLine, MatrixCell, Snapshot, Theme } from './model.ts'
 import { Pipeline } from './pipeline.tsx'
 import { Guide } from './guide.tsx'
 import { Settings } from './settings.tsx'
-import { needsRestart, wakeDetails } from './guide-model.ts'
 import { Dialog, Empty, errorText, Icon, IconButton } from './ui.tsx'
 import './style.css'
 
@@ -44,7 +43,14 @@ function applyTheme(theme: Theme) {
 }
 
 function App() {
-  const [adminPrompt, setAdminPrompt] = useState<boolean | null>(null)
+  const [adminPrompt, setAdminPrompt] = useState<{ trigger: Parameters<Run>[0]; stepId: string | null; confirmed: string; error?: string } | null>(null)
+  const [destination, setDestination] = useState<{ page: number; step?: string } | null>(null)
+  const openGuide = (page?: number, step?: string) => {
+    setDestination(page === undefined ? null : { page, step })
+    setPage('guide')
+    window.scrollTo(0, 0)
+  }
+  const trayRun = useRef<Run>(() => {})
   const [guideSection, setGuideSection] = useState('')
   const [page, setPage] = useState<Page>('today')
   const [state, setState] = useState<Snapshot | null>(null)
@@ -88,7 +94,8 @@ function App() {
     const register = (stop: () => void) => { if (disposed) stop(); else unlisten.push(stop) }
     void call('launch_guide').then(open => { if (open && !disposed) setPage('guide') }).catch(report)
     void Promise.allSettled([
-      listen('chainpilot:guide', () => { if (!disposed) setPage('guide') }).then(register),
+      listen('chainpilot:guide', () => { if (!disposed) openGuide() }).then(register),
+      listen('chainpilot:manual', () => { if (!disposed) trayRun.current('manual') }).then(register),
       listen<LogLine>('chainpilot:log', event => {
         if (disposed) return
         buffer.push(event.payload)
@@ -171,21 +178,31 @@ function App() {
     }, '任务链已保存')
   }
 
-  const restart = () => perform(async () => {
-    setAdminPrompt(null)
-    if (!await call('relaunch_as_admin', { guide: page === 'guide' })) flash('已保留当前窗口')
-  })
-
   const run: Run = (trigger, stepId) => perform(async () => {
-    if (state && needsRestart(state.is_elevated, state.requires_admin, trigger)) {
-      const schedule = state.config.schedule
-      const wake = await call('get_wake_task_status').catch(() => null)
-      setAdminPrompt(schedule.allow_elevated && wakeDetails(schedule, wake).matches)
+    const request = { trigger, stepId: stepId ?? null }
+    const marked = state?.config.steps.find(s => s.id === stepId)?.needs_admin
+    const confirmed = trigger === 'single' && (!marked || state?.is_elevated) ? null : await call('manual_access', request)
+    if (confirmed) {
+      setAdminPrompt({ ...request, confirmed })
       return
     }
-    await call('start_run', { trigger, stepId: stepId ?? null })
+    await call('start_run', request)
     await refresh()
   })
+  trayRun.current = run
+
+  // The worker lives until the chain finishes. Keep stop and cancel-countdown usable.
+  const authorizing = useRef(false)
+  async function runConfirmed() {
+    if (!adminPrompt || authorizing.current) return
+    authorizing.current = true
+    const { trigger, stepId, confirmed } = adminPrompt
+    setAdminPrompt(null)
+    setPage('today')
+    try { await call('run_once', { trigger, stepId, confirmed }) }
+    catch (error) { setAdminPrompt({ trigger, stepId, confirmed, error: errorText(error) }) }
+    finally { authorizing.current = false; void refresh().catch(report) }
+  }
   const inspect = (cell: MatrixCell, name: string) => setEvidence({ cell, name })
   const today = beijingDateKey(new Date(now))
   const countdown = state?.countdown
@@ -198,7 +215,7 @@ function App() {
         <div className={`state-indicator${countdown ? ' state-countdown' : active ? ' state-active' : ''}`}><i />{activeLabel}</div>
       </div>
       <nav aria-label="主导航">{pageKeys.map(key => <button key={key} aria-current={page === key ? 'page' : undefined}
-        onClick={() => { setGuideSection(''); setPage(key); window.scrollTo(0, 0) }}><Icon name={pages[key].icon} /><span>{pages[key].label}</span></button>)}</nav>
+        onClick={() => { setDestination(null); setGuideSection(''); setPage(key); window.scrollTo(0, 0) }}><Icon name={pages[key].icon} /><span>{pages[key].label}</span></button>)}</nav>
       <div className="sidebar-bottom">
         <div className="sidebar-label">外观</div>
         <div className="sidebar-tools">
@@ -220,24 +237,22 @@ function App() {
       {!state && <Empty icon="bolt" title={message?.kind === 'error' ? '读取状态失败' : '正在读取运行状态…'}>
         {message?.kind === 'error' && <button onClick={() => void refresh().catch(report)}><Icon name="refresh" />重新连接</button>}
       </Empty>}
-      {adminPrompt !== null && <Dialog title="手动运行需要管理员权限" close={() => setAdminPrompt(null)}>
+      {adminPrompt && state && <Dialog title={adminPrompt.error ? '本次运行未完成' : '允许这次运行吗？'} close={() => setAdminPrompt(null)}>
         <div className="dialog-content">
-          <p>{adminPrompt ? '你的定时唤醒已就绪，不受影响。只是当前双击打开的是普通权限窗口，无法直接手动运行需提权游戏。'
-            : '链里包含需管理员权限的游戏，当前普通窗口无法直接运行整条链。'}</p>
-          <p>重启后请再点一次运行。</p>
+          {adminPrompt.error && <p role="alert">{adminPrompt.error}</p>}
+          <p>{{ manual: '运行全部已启用的游戏', unfinished: '只运行今天还没完成的游戏', resume: '从所选游戏继续运行', single: '只试跑选中的一个任务' }[adminPrompt.trigger]}。在 Windows 弹窗中选「是」后会直接开始，无需重启。</p>
+          <p>本次所选程序、脚本和清理操作都会使用管理员权限。{adminPrompt.trigger !== 'single' && state.config.post_action.action !== 'none' && '全部成功后将' + actionLabel[state.config.post_action.action] + '。'}定时设置不会改变。</p>
           <div className="actions"><button onClick={() => setAdminPrompt(null)}>取消</button>
-            <button className="primary" disabled={pending || active} onClick={restart}>以管理员身份重启</button></div>
+            {adminPrompt.error && !adminPrompt.error.includes('已取消') ?
+              <button className="primary" onClick={() => { setAdminPrompt(null); openGuide() }}>检查游戏和设置</button> :
+              <button className="primary" disabled={pending || active} onClick={() => void runConfirmed()}>{adminPrompt.error ? '重新授权并运行' : '授权并立即运行'}</button>}</div>
         </div>
       </Dialog>}
       {state && page === 'guide' && <Guide state={state} pending={pending} save={save}
-        restart={restart} logs={() => setPage('logs')} run={run} home={() => { setPage('today'); window.scrollTo(0, 0) }}
-        settings={section => { setGuideSection(section ?? ''); setPage('settings') }} tasks={() => setPage('tasks')} report={report} />}
-      {state && page === 'today' &&
-        <button className="guide-entry panel" onClick={() => setPage('guide')}>
-          <Icon name="target" /><strong>{state.config.steps.length ? '游戏配置与试跑' : '首次使用链航'}</strong>
-          <span>查看进度，继续上次配置或检查运行方式</span><b>打开新手指引 →</b>
-        </button>}
-      {state && page === 'today' && <Dashboard restart={restart} state={state} now={now} pending={pending} run={run} inspect={inspect}
+        destination={destination} refreshState={refresh} abort={() => perform(() => call('abort_run'))}
+        run={run} home={() => { setPage('today'); window.scrollTo(0, 0) }}
+        settings={section => { setGuideSection(section ?? ''); setPage('settings') }} tasks={() => setPage('tasks')} />}
+      {state && page === 'today' && <Dashboard guide={openGuide} state={state} now={now} pending={pending} run={run} inspect={inspect}
         edit={() => setPage('tasks')} abort={() => perform(() => call('abort_run'))} />}
       {state && page === 'history' && <History today={today} records={state.history} inspect={inspect}
         revision={JSON.stringify([state.history[0]?.id, state.config.steps.map(step => [step.id, step.name, step.group, step.icon, step.accent_color, step.avatar_path])])}

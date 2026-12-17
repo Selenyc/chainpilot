@@ -23,6 +23,7 @@ export interface Step {
   icon: string
   avatar_path: string | null
   setup_game?: string | null
+  needs_admin?: boolean
   capture_on_failure: boolean
 }
 

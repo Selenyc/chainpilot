@@ -97,6 +97,21 @@ pub fn wake_level(elevated: bool) -> &'static str {
 }
 
 impl WakeTaskStatus {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            exists: true,
+            enabled: true,
+            current_install: true,
+            wake_to_run: true,
+            run_level: Some("HighestAvailable"),
+            time: Some("05:29".into()),
+            next_run: NaiveDate::from_ymd_opt(2026, 12, 10)
+                .unwrap()
+                .and_hms_opt(5, 29, 0),
+            ..Default::default()
+        }
+    }
     pub fn matches(&self, time: &str, days: &[u8], elevated: bool) -> bool {
         self.exists
             && self.run_level == Some(wake_level(elevated))
@@ -351,7 +366,7 @@ fn wake_task_xml(
     ))
 }
 
-fn current_user_sid() -> Result<String> {
+pub fn current_user_sid() -> Result<String> {
     let data = token_user(unsafe { GetCurrentProcess() }).ok_or("无法读取当前登录用户")?;
     let user = unsafe { &*data.as_ptr().cast::<TOKEN_USER>() };
     let mut text = null_mut();
@@ -389,10 +404,36 @@ fn is_current_user(account: &str) -> bool {
         }
 }
 
-pub fn is_standard_process() -> bool {
+pub fn can_elevate() -> bool {
+    use windows_sys::Win32::Security::{
+        TokenElevationType, TokenElevationTypeLimited, TOKEN_ELEVATION_TYPE,
+    };
+    if !is_standard_process() {
+        return true;
+    }
     let mut token = null_mut();
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
         return false;
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut kind: TOKEN_ELEVATION_TYPE = 0;
+    let mut size = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevationType,
+            (&mut kind as *mut TOKEN_ELEVATION_TYPE).cast(),
+            size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut size,
+        )
+    };
+    ok != 0 && kind == TokenElevationTypeLimited
+}
+
+pub fn is_standard_process() -> bool {
+    let mut token = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return true;
     }
     let token = unsafe { OwnedHandle::from_raw_handle(token) };
     let mut elevation = TOKEN_ELEVATION::default();
@@ -406,7 +447,7 @@ pub fn is_standard_process() -> bool {
             &mut returned,
         )
     };
-    ok != 0 && elevation.TokenIsElevated == 0
+    ok == 0 || elevation.TokenIsElevated == 0
 }
 
 pub fn register_wake_task(
@@ -490,40 +531,6 @@ pub fn remove_wake_task() -> Result<WakeTaskStatus> {
     Ok(status)
 }
 
-pub fn wait_for_exit(pid: u32) {
-    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-    if !handle.is_null() {
-        let process = unsafe { OwnedHandle::from_raw_handle(handle) };
-        unsafe { WaitForSingleObject(process.as_raw_handle(), 5000) };
-    }
-}
-
-pub fn relaunch_admin(parameters: &str) -> Result<bool> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let _com = ComApartment::enter().map_err(|e| e.to_string())?;
-    let verb = wide("runas");
-    let file = wide(&exe);
-    let args = wide(parameters);
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            args.as_ptr(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    } as isize;
-    if result > 32 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(1223) {
-        return Ok(false);
-    }
-    Err(format!("无法以管理员身份重启（{result}） · {error}"))
-}
-
 fn request_uac(
     program: &Path,
     parameters: &str,
@@ -560,6 +567,33 @@ fn request_uac(
         return Err(io::Error::other("无法跟踪已启动的程序"));
     }
     Ok(unsafe { OwnedHandle::from_raw_handle(request.hProcess) })
+}
+
+// A user-confirmed manual run never changes the scheduled task or the UI token.
+pub fn run_once(parameters: &str, mut observe: impl FnMut()) -> Result<()> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let process = request_uac(&exe, parameters, false, None).map_err(|e| e.to_string())?;
+    loop {
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 150) } {
+            WAIT_TIMEOUT => observe(),
+            WAIT_OBJECT_0 => {
+                let mut code = 0;
+                if unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } == 0 {
+                    return Err("无法读取本次运行结果，请查看今天的记录。".into());
+                }
+                return match code {
+                    0 => Ok(()),
+                    2 => Err(
+                        "Windows 使用了其他账户或设置已经改变。请用当前管理员账户重新打开链航。"
+                            .into(),
+                    ),
+                    3 => Err("本次任务没有启动。另一项任务可能正在运行，请稍后再试。".into()),
+                    _ => Err("后台运行意外结束，请先查看今天的记录，避免重复运行。".into()),
+                };
+            }
+            _ => return Err("无法跟踪本次任务，请先查看今天的记录。".into()),
+        }
+    }
 }
 
 pub fn interactive_trial(
@@ -652,6 +686,24 @@ pub fn autostart_enabled() -> Result<bool> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err.to_string()),
     }
+}
+
+pub fn open_assistant(path: &Path) -> Result<()> {
+    let dir = wide(path.parent().ok_or("找不到助手目录")?);
+    let code = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide(path).as_ptr(),
+            std::ptr::null(),
+            dir.as_ptr(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if code as isize <= 32 {
+        return Err("助手没有打开。请再次点击并确认 Windows 提示。".into());
+    }
+    Ok(())
 }
 
 pub fn open_path(path: &std::path::Path) -> Result<()> {

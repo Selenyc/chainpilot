@@ -586,3 +586,31 @@ code, pre, .code-field { font-family: var(--mono); }
 .guide-card, .settings-card { scroll-margin-top: 18px; }
 .guide-return { margin-bottom: 14px; }
 #finish p { overflow-wrap: anywhere; }
+
+.simple-guide { max-width: 800px; margin-inline: auto; }
+.guide-rail { display: flex; align-items: center; gap: 14px; color: var(--muted); }
+.guide-rail span { display: flex; align-items: center; gap: 8px; flex: 1; }
+.guide-rail span:not(:last-child)::after { content: ""; height: 1px; background: var(--line-strong); flex: 1; }
+.guide-rail span:last-child { flex: none; }
+.guide-rail b { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; background: var(--card); }
+.guide-rail [aria-current] { font-weight: 650; color: var(--accent-ink); }
+.guide-rail [aria-current] b { background: var(--accent); color: var(--on-accent); }
+.simple-guide > .guide-card { padding: clamp(20px, 3vw, 34px); overflow-wrap: anywhere; }
+.simple-guide h2 { font-size: 23px; }
+.simple-guide .guide-card > p { font-size: 15px; line-height: 1.7; margin: 10px 0; }
+.simple-guide .guide-card > button { margin: 10px 10px 4px 0; min-height: 40px; padding-inline: 17px; }
+.simple-guide .guide-card > footer { margin-top: 22px; flex-wrap: wrap; gap: 8px; }
+.simple-guide .guide-options { margin: 20px 0 14px; }
+.simple-guide .field input, .simple-guide .field select { font-size: 17px; height: 44px; }
+.game-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+.game-choices button { display: grid; grid-template-columns: 1fr auto; justify-items: start; padding: 13px 16px; gap: 4px; }
+.game-choices strong { font-size: 16px; }
+.game-choices b { grid-area: 1 / 2 / 3; color: var(--accent-ink); font-size: 20px; }
+.guide-note, .guide-path { margin-block: 12px; padding: 14px 16px; border-radius: 9px; background: var(--accent-fill); color: var(--accent-ink); line-height: 1.65; }
+.guide-note.good { background: var(--good-fill); color: var(--good); }
+.guide-path { background: var(--surface); color: var(--muted); font-family: var(--mono); font-size: 13px; }
+.simple-guide .choice { display: block; max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.simple-guide .guide-row button, .environment-status > header button { flex-shrink: 0; }
+.environment-status > header strong { font-size: 16px; }
+.environment-status > details > summary { cursor: pointer; color: var(--muted); }
+.environment-status .status-grid { margin-block: 12px; }

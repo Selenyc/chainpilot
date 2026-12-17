@@ -14,10 +14,12 @@ export interface SetupDiagnostic {
 }
 
 export interface GuideReport {
+  trials: string[]
+  admin_steps: string[]
+  can_elevate: boolean
   missing: number[]
   items: GuideItem[]
   diagnostics: SetupDiagnostic[]
-  warnings: string[]
 }
 
 export interface GuideItem {
@@ -32,6 +34,7 @@ export interface GuideItem {
   interactive_only: boolean
   requires_admin: boolean
   step_ids: string[]
+  release: { size: number; tag: string; repo: string }
 }
 
 export const elevationLabel = '允许管理员权限无人值守运行（需提权游戏必填）'
@@ -75,12 +78,10 @@ export function guideProgress(config: Config, missing: number[] | undefined, adm
   return { enabled, broken, pathsReady, modeReady, initial, matches, mismatch, time }
 }
 
-export function needsRestart(elevated: boolean, admin: boolean, trigger: string) {
-  return !elevated && admin && trigger !== 'single'
-}
-
-export interface DashboardHealth extends Pick<GuideReport, 'missing' | 'diagnostics' | 'warnings'> {
+export interface DashboardHealth extends Pick<GuideReport, 'missing' | 'diagnostics'> {
+  warnings: string[]
   wake: WakeTaskStatus | null
+  can_elevate?: boolean
   games: { step: string; game: string; admin: boolean }[]
 }
 
@@ -101,8 +102,48 @@ export function readiness(config: Config, health: DashboardHealth) {
       problems.add(step.name + ' · ' + (missing.includes(index + 1) ? '检查程序或脚本路径' : diagnostic?.hint))
     }
   }
-  const permitted = !games.some(g => g.admin) || (schedule.allow_elevated && matches && wake?.run_level === 'HighestAvailable')
+  const permitted = (!schedule.allow_elevated || health.can_elevate !== false) && (!(games.some(g => g.admin) || steps.some(s => s.enabled && s.needs_admin)) || (schedule.allow_elevated && matches && wake?.run_level === 'HighestAvailable'))
   const count = matches && permitted ? new Set(games.filter(g => !blocked.has(g.step)).map(g => g.game)).size : 0
   const timer = !schedule.enabled ? '已关闭' : !permitted ? '需管理员唤醒' : matches ? '已登记' : '仅应用内定时'
   return { count, timer, problems: [...problems] }
+}
+
+export function nextAction(config: Config, admin: boolean, health: DashboardHealth | null) {
+  const { schedule, steps } = config
+  if (!steps.some(s => s.enabled)) return { page: 0, text: '选一个游戏，跟着提示试跑一次。', button: '开始设置' }
+  if (!health) return { page: 0, text: '还没检查完游戏和时间。', button: '打开指引' }
+  const broken = steps.find((s, i) => s.enabled && health.missing.includes(i + 1))
+  if (broken) return { page: 0, step: broken.id, text: '找不到「' + broken.name + '」的文件。', button: '重新查找' }
+  if (schedule.enabled && (admin || schedule.allow_elevated) && health.can_elevate === false)
+    return { page: 1, text: '此 Windows 账户不能自动以管理员身份运行。', button: '更改运行方式' }
+  if (schedule.enabled && (admin || schedule.allow_elevated || health.wake?.exists) &&
+    ((admin && !schedule.allow_elevated) || !wakeDetails(schedule, health.wake).matches)) {
+    return { page: 1, text: '到点可能不会自动运行。已保留你的时间和游戏。', button: '修复自动运行' }
+  }
+  const failed = health.diagnostics.find(d => steps[d.step - 1]?.enabled)
+  if (failed) {
+    const permission = ['requires_elevation', 'access_denied', 'consent_cancelled'].includes(failed.reason)
+    return { page: 0, step: steps[failed.step - 1]!.id, text: steps[failed.step - 1]!.name +
+      (permission ? ' 上次遇到权限问题。' : ' 上次没顺利完成。'), button: '处理并试跑' }
+  }
+  if (!schedule.enabled && !schedule.manual_only) return { page: 1, text: '想让链航每天自己跑吗？', button: '选择运行方式' }
+  if (schedule.enabled && !wakeDetails(schedule, health.wake).matches)
+    return { page: 1, text: '目前要保持链航打开，才能到点运行。', button: '设置自动启动' }
+  return { page: 2, text: schedule.enabled ? '已设置自动运行 · 北京时间 ' + schedule.time_hhmm : '已设置为手动运行', button: '查看或修改' }
+}
+
+export function autoPlan(saved: Config['schedule'], time: string, days: number[], admin: boolean) {
+  return { ...saved, manual_only: false, enabled: true, time_hhmm: time,
+    weekdays: [...days].sort(), allow_elevated: admin || saved.allow_elevated }
+}
+
+export function useDetected(config: Config, item: GuideItem, oldId?: string): Config {
+  if (!oldId) return addDetected(config, item)
+  const old = config.steps.find(s => s.id === oldId)
+  const step = item.step
+  if (!old?.setup_game || !step || old.id !== step.id || old.pre_command || old.post_command ||
+    old.cleanup_processes.length || JSON.stringify(old.args) !== JSON.stringify(step.args) ||
+    config.steps.some(s => s !== old && s.command.toLowerCase() === step.command.toLowerCase())) return config
+  return { ...config, steps: config.steps.map(s => s !== old ? s : { ...s, command: step.command,
+    working_dir: step.working_dir, setup_game: step.setup_game, enabled: false }) }
 }

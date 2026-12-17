@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { guideProgress, needsRestart, addDetected, readiness, wakeDetails } from '../src/guide-model.ts'
+import { guideProgress, nextAction, autoPlan, useDetected, addDetected, readiness, wakeDetails } from '../src/guide-model.ts'
 import { newStep } from '../src/model.ts'
 
 const item = { id: 'ww', state: 'available', games: ['example'], tools: ['demo'],
@@ -69,13 +69,50 @@ test('guide starts at the first incomplete step and ignores disabled paths', () 
   assert.equal(guideProgress(config, [], true, null).initial, 1)
 })
 
-test('only ordinary windows running an admin chain prompt for restart', () => {
-  for (const trigger of ['manual', 'unfinished', 'resume']) {
-    assert.equal(needsRestart(false, true, trigger), true)
-    assert.equal(needsRestart(true, true, trigger), false)
-    assert.equal(needsRestart(false, false, trigger), false)
+test('one automatic choice derives privilege, preserves days and does not mutate saved state', () => {
+  const old = { manual_only: true, enabled: false, allow_elevated: false, weekdays: [], time_hhmm: '' }
+  const chosen = [7,1]
+  assert.deepEqual(autoPlan(old, '00:00', chosen, true), {
+    manual_only: false, enabled: true, allow_elevated: true, time_hhmm: '00:00', weekdays: [1,7] })
+  assert.equal(old.allow_elevated, false)
+  assert.deepEqual(chosen, [7,1])
+  assert.equal(autoPlan(old, '05:00', [], false).allow_elevated, false)
+})
+
+test('dashboard prioritizes a broken file, then registration, then a specific failed game', () => {
+  const config = { steps: [{id:'a', enabled:true, name:'A'}], schedule: autoPlan({}, '08:00', [], true) }
+  const health = { missing:[1], diagnostics:[{step:1, reason:'requires_elevation'}], wake:null }
+  assert.equal(nextAction(config, true, health).page, 0)
+  health.missing = []
+  assert.equal(nextAction(config, true, health).page, 1)
+  const wake = { exists:true, enabled:true, wake_to_run:true, current_install:true,
+    time:'07:59', next_run:'2026-12-20', run_level:'HighestAvailable', days_of_week:[] }
+  health.wake = wake
+  assert.equal(nextAction(config, true, health).step, 'a')
+  health.diagnostics = []
+  assert.equal(nextAction(config, true, health).page, 2)
+  for (const change of [{enabled:false},{time:'06:00'},{current_install:false},{next_run:null},
+    {run_level:'LeastPrivilege'},{requires_update:true},{wake_to_run:false}]) {
+    assert.equal(nextAction(config,true,{...health,wake:{...wake,...change}}).page,1)
   }
-  assert.equal(needsRestart(false, true, 'single'), false)
+  assert.equal(nextAction(config,true,{...health,can_elevate:false}).page,1)
+  config.schedule.enabled = false
+  config.schedule.manual_only = true
+  assert.equal(nextAction(config,true,health).page,2)
+})
+
+test('repair disables the changed game and leaves custom commands alone', () => {
+  const old = {...item.step, setup_game:'previous.exe', command:'old.exe', name:'my title'}
+  const config = { steps:[old] }
+  const replacement = { ...item, step:{...item.step, setup_game:'new.exe'} }
+  const repaired = useDetected(config,replacement,old.id)
+  assert.equal(repaired.steps[0].enabled,false)
+  assert.equal(repaired.steps[0].name,'my title')
+  assert.equal(repaired.steps[0].setup_game,'new.exe')
+  for (const change of [{setup_game:null},{args:['custom']},{cleanup_processes:['x']},{pre_command:'echo hi'}]) {
+    const custom = { steps:[{...old,...change}] }
+    assert.equal(useDetected(custom,replacement,old.id),custom)
+  }
 })
 
 test('admin games need opt-in and matching Windows registration', () => {

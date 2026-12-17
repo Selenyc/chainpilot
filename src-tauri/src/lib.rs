@@ -5,6 +5,7 @@ mod engine;
 mod env_guard;
 mod history;
 mod job_runner;
+mod onboarding;
 mod scheduler;
 mod setup;
 mod system_ops;
@@ -368,8 +369,14 @@ async fn test_notification(config: NotificationConfig, app: AppHandle) -> Result
 }
 
 #[tauri::command]
-fn launch_guide() -> bool {
+fn launch_guide(engine: State<'_, Arc<Engine>>) -> bool {
     std::env::args_os().skip(1).any(|a| a == "--guide")
+        || !engine
+            .snapshot()
+            .config
+            .steps
+            .iter()
+            .any(|step| step.enabled)
 }
 
 #[tauri::command]
@@ -401,6 +408,7 @@ async fn dashboard_health(engine: State<'_, Arc<Engine>>) -> Result<serde_json::
             .collect();
         Ok(serde_json::json!({
             "games":games,
+            "can_elevate":system_ops::can_elevate(),
             "warnings":setup::warnings(&config,wake.as_ref(),false),
             "wake":wake,
             "missing":setup::missing(&config,&paths.config_dir),
@@ -418,61 +426,14 @@ async fn setup_guide(engine: State<'_, Arc<Engine>>) -> Result<serde_json::Value
     blocking(move || {
         Ok(serde_json::json!({
             "items": setup::guide(&config)?,
-            "warnings": setup::warnings(&config,system_ops::get_wake_task_status().ok().as_ref(),true),
+            "can_elevate":system_ops::can_elevate(),
+            "admin_steps":config.steps.iter().filter(|s| setup::interactive(s)).map(|s| &s.id).collect::<Vec<_>>(),
+            "trials":config.steps.iter().filter(|s| setup::trial_allowed(s)).map(|s| &s.id).collect::<Vec<_>>(),
             "missing": setup::missing(&config, &dir),
             "diagnostics": setup::diagnostics::last(&dir, &logs, &config)
         }))
     })
     .await
-}
-
-fn wait_pid(args: &[std::ffi::OsString]) -> Option<u32> {
-    let pair = args.windows(2).find(|pair| pair[0] == "--wait-pid")?;
-    pair[1]
-        .to_str()?
-        .parse::<u32>()
-        .ok()
-        .filter(|pid| *pid != 0 && *pid != std::process::id())
-}
-
-fn restart_args(pid: u32, guide: bool) -> String {
-    format!("--wait-pid {pid}{}", if guide { " --guide" } else { "" })
-}
-
-#[test]
-fn restart_arguments_preserve_guide_and_ignore_invalid_pids() {
-    let parse = |s: &str| wait_pid(&s.split_whitespace().map(Into::into).collect::<Vec<_>>());
-    let pid = std::process::id() + 1;
-    assert_eq!(restart_args(pid, false), format!("--wait-pid {pid}"));
-    assert_eq!(restart_args(pid, true), format!("--wait-pid {pid} --guide"));
-    assert_eq!(parse(&restart_args(pid, true)), Some(pid));
-    assert_eq!(parse(&restart_args(std::process::id(), false)), None);
-    for invalid in [
-        "--guide",
-        "--wait-pid",
-        "--wait-pid 0",
-        "--wait-pid -1",
-        "--wait-pid --guide",
-        "--wait-pid 4294967296",
-    ] {
-        assert_eq!(parse(invalid), None);
-    }
-}
-
-#[tauri::command]
-async fn relaunch_as_admin(
-    app: AppHandle,
-    engine: State<'_, Arc<Engine>>,
-    guide: Option<bool>,
-) -> Result<bool> {
-    let engine = engine.inner().clone();
-    let args = restart_args(std::process::id(), guide.unwrap_or(false));
-    let started =
-        blocking(move || engine.relaunch_as_admin(|| system_ops::relaunch_admin(&args))).await?;
-    if started {
-        app.exit(0);
-    }
-    Ok(started)
 }
 
 fn scheduling_allowed(standard: bool, config: &Config) -> bool {
@@ -518,9 +479,8 @@ pub fn run() {
     if args.first().is_some_and(|a| a == "--setup") {
         std::process::exit(setup::cli(&args));
     }
-    // Wait before the single-instance plugin opens the previous window's mutex.
-    if let Some(pid) = wait_pid(&args) {
-        system_ops::wait_for_exit(pid);
+    if args.first().is_some_and(|a| a == "--manual-once") {
+        std::process::exit(onboarding::manual_worker(&args));
     }
     // Older definitions used --run-scheduled. A wake request never bypasses
     // the saved run minute, weekdays or the user's enabled switch.
@@ -597,7 +557,10 @@ pub fn run() {
                     let engine = app.state::<Arc<Engine>>();
                     match event.id().as_ref() {
                         "run" => {
-                            if let Err(error) = engine.inner().start(Trigger::Manual, None) {
+                            if engine.needs_admin(Trigger::Manual, None).unwrap_or(false) {
+                                show(app);
+                                let _ = app.emit("chainpilot:manual", ());
+                            } else if let Err(error) = engine.inner().start(Trigger::Manual, None) {
                                 visible_error(app, error);
                             }
                         }
@@ -681,7 +644,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             launch_guide,
-            relaunch_as_admin,
+            onboarding::manual_access,
+            onboarding::run_once,
+            onboarding::configure_auto,
+            onboarding::find_game,
+            onboarding::install_tool,
+            onboarding::open_assistant,
             open_setup_location,
             setup_guide,
             dashboard_health,

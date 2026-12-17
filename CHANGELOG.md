@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.0] — 2026-12-17
+
+- Guide first-time users through connecting a game, installing a verified helper, testing it and choosing a schedule in the same window.
+- Check the Windows task before saving an automatic schedule. Offer targeted repair on the dashboard.
+- Run manual selections through a one-time UAC prompt when required, with progress and stop controls in the ordinary window. Preserve manual, resume and unfinished selections.
+
 ## [1.4.0] — 2026-12-13
 
 - Added opt-in administrator scheduling through Windows Task Scheduler. The guide flags the five games that need elevation and recognizes existing manually configured steps.

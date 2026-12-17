@@ -233,11 +233,16 @@ pub fn import(config: &Path, path: &Path, step_id: &str) -> Result<String> {
 }
 
 pub fn pick(owner: HWND) -> Result<Option<String>> {
-    let filter: Vec<u16> =
-        "头像图片 (*.png;*.jpg;*.jpeg;*.webp;*.ico)\0*.png;*.jpg;*.jpeg;*.webp;*.ico\0\0"
-            .encode_utf16()
-            .collect();
-    let title: Vec<u16> = "选择步骤头像\0".encode_utf16().collect();
+    pick_file(
+        owner,
+        "选择步骤头像",
+        "头像图片 (*.png;*.jpg;*.jpeg;*.webp;*.ico)\0*.png;*.jpg;*.jpeg;*.webp;*.ico\0\0",
+    )
+}
+
+pub fn pick_file(owner: HWND, title: &str, filter: &str) -> Result<Option<String>> {
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
     let mut path = vec![0u16; 32_768];
     let mut dialog = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -254,7 +259,7 @@ pub fn pick(owner: HWND) -> Result<Option<String>> {
         return if error == 0 {
             Ok(None)
         } else {
-            Err(format!("无法打开图片选择窗口（{error:#x}）"))
+            Err(format!("无法打开文件选择窗口（{error:#x}）"))
         };
     }
     let end = path

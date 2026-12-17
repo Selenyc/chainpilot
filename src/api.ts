@@ -5,9 +5,16 @@ import type {
 
 type LogLocation = { path: string | null; runId: string | null }
 
+type Game = import('./guide-model.ts').GuideItem
+type Manual = { trigger: Exclude<Trigger, 'schedule'>; stepId: string | null }
 interface Commands {
+  manual_access: [Manual, string | null]
+  run_once: [Manual & { confirmed: string }, void]
+  configure_auto: [{ expected: Config; schedule: Config['schedule']; replaceExisting: boolean }, WakeTaskStatus]
+  find_game: [{ id: string; game: string | null; tool: string | null; pick: 'game' | 'tool' | null }, Game | null]
+  install_tool: [{ id: string; game: string }, Game]
+  open_assistant: [{ id: string }, void]
   dashboard_health: [undefined, import('./guide-model.ts').DashboardHealth]
-  relaunch_as_admin: [{ guide?: boolean }, boolean]
   launch_guide: [undefined, boolean]
   setup_guide: [undefined, import('./guide-model.ts').GuideReport]
   open_setup_location: [{ id: string; website: boolean }, void]

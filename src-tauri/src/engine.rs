@@ -203,7 +203,8 @@ struct State {
     post: Option<Pending>,
     logs: VecDeque<LogLine>,
     seq: u64,
-    restarting: bool,
+    manual_worker: bool,
+    manual_stop: bool,
     quitting: bool,
 }
 
@@ -301,7 +302,8 @@ impl Engine {
                 post: None,
                 logs: VecDeque::new(),
                 seq: 0,
-                restarting: false,
+                manual_worker: false,
+                manual_stop: false,
                 quitting: false,
             }),
             emit: Box::new(emit),
@@ -328,8 +330,9 @@ impl Engine {
                 .iter()
                 .any(|s| s.enabled && crate::setup::interactive(s)),
             config: state.config.clone(),
-            running: state.active.is_some() || remote.is_some(),
-            stopping: remote.is_some_and(|r| r.stopping)
+            running: state.manual_worker || state.active.is_some() || remote.is_some(),
+            stopping: state.manual_stop
+                || remote.is_some_and(|r| r.stopping)
                 || state
                     .active
                     .as_ref()
@@ -371,12 +374,82 @@ impl Engine {
         )
     }
 
+    // Register first. In particular, declining UAC must not silently enable a timer.
+    pub fn configure_auto(
+        &self,
+        expected: Config,
+        schedule: crate::config::ScheduleConfig,
+        replace: bool,
+    ) -> Result<system_ops::WakeTaskStatus> {
+        self.configure_with(expected, schedule, replace, system_ops::register_wake_task)
+    }
+
+    fn configure_with(
+        &self,
+        expected: Config,
+        schedule: crate::config::ScheduleConfig,
+        replace: bool,
+        register: impl FnOnce(&str, &[u8], bool, bool) -> Result<system_ops::WakeTaskStatus>,
+    ) -> Result<system_ops::WakeTaskStatus> {
+        let dir = &self.paths.config_dir;
+        let _lease = crate::setup::run_lock(dir)?;
+        let mut next = expected.clone();
+        next.schedule = schedule;
+        next.validate()?;
+        let s = &next.schedule;
+        if !s.enabled
+            || s.manual_only
+            || !next.steps.iter().any(|step| step.enabled)
+            || (!s.allow_elevated
+                && next
+                    .steps
+                    .iter()
+                    .any(|step| step.enabled && crate::setup::interactive(step)))
+            || crate::setup::missing(&next, dir)
+                .iter()
+                .any(|i| next.steps[i - 1].enabled)
+        {
+            return Err("请先选好可运行的游戏和时间。".into());
+        }
+        let check = |state: &State| -> Result<()> {
+            let original = serde_json::json!(expected);
+            if !self.standard
+                || state.manual_worker
+                || state.quitting
+                || state.active.is_some()
+                || state.post.is_some()
+                || serde_json::json!(state.config) != original
+                || serde_json::json!(self.paths.load_config()?) != original
+            {
+                return Err("设置已变化，请重新检查后再开启。".into());
+            }
+            Ok(())
+        };
+        check(&self.state.lock().unwrap())?;
+        let task = register(&s.time_hhmm, &s.weekdays, replace, s.allow_elevated)?;
+        if !task.matches(&s.time_hhmm, &s.weekdays, s.allow_elevated) {
+            return Err("Windows 没有确认自动运行设置，请重新尝试。".into());
+        }
+        let mut state = self.state.lock().unwrap();
+        check(&state)?;
+        write_json(&dir.join("config.json"), &next)
+            .map_err(|_| "Windows 已登记，但链航设置未保存。请重试。")?;
+        state.config = next;
+        state.pending_schedule = None;
+        drop(state);
+        (self.emit)(Event::Changed);
+        Ok(task)
+    }
+
     pub fn save(&self, config: Config) -> Result<()> {
         config.validate()?;
         // Saving must always allow revoking unattended elevation, including for legacy chains.
         system_ops::validate_webhook(&config.notification)?;
         let _lease = crate::setup::run_lock(&self.paths.config_dir)?;
         let mut state = self.state.lock().unwrap();
+        if state.manual_worker {
+            return Err("请等本次授权结束再修改设置".into());
+        }
         let previous = system_ops::autostart_enabled()?;
         let change_autostart =
             config.autostart != previous || config.autostart != state.config.autostart;
@@ -471,39 +544,9 @@ impl Engine {
         Ok(self.paths.log_dir.join(file))
     }
 
-    pub fn start(self: &Arc<Self>, trigger: Trigger, id: Option<String>) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
-        let plan = self.prepare(&mut state, trigger, id.as_deref())?;
-        let result = self.spawn(&mut state, plan);
-        drop(state);
-        (self.emit)(Event::Changed);
-        result
-    }
-
-    fn prepare(&self, state: &mut State, trigger: Trigger, id: Option<&str>) -> Result<RunPlan> {
-        if state.restarting || state.quitting || state.active.is_some() || state.post.is_some() {
-            return Err("任务链正忙，请等待当前任务或倒计时结束".into());
-        }
-        let lease = crate::setup::run_lock(&self.paths.config_dir)?;
-        self.refresh_external(state)?;
-        state.companion = None;
-        if trigger == Trigger::Schedule && !self.standard {
-            let saved = self.paths.load_config()?;
-            if !saved.schedule.allow_elevated
-                || !saved.schedule.enabled
-                || serde_json::to_value(&saved).ok() != serde_json::to_value(&state.config).ok()
-            {
-                return Err("管理员定时授权或配置已变更，请重新检查".into());
-            }
-        }
-        if trigger == Trigger::Schedule
-            && state.consumed == state.pending_schedule
-            && state.consumed.is_some()
-        {
-            return Err("当天定时已由另一个实例执行".into());
-        }
-        let config = state.config.clone();
-        let steps = match trigger {
+    fn selected(state: &State, trigger: Trigger, id: Option<&str>) -> Result<Vec<StepConfig>> {
+        let config = &state.config;
+        let steps: Vec<StepConfig> = match trigger {
             Trigger::Single => vec![config
                 .steps
                 .iter()
@@ -553,11 +596,231 @@ impl Engine {
         if steps.is_empty() {
             return Err("没有可运行的已启用步骤".into());
         }
+        Ok(steps)
+    }
+
+    pub fn needs_admin(&self, trigger: Trigger, id: Option<&str>) -> Result<bool> {
+        let state = self.state.lock().unwrap();
+        Ok(self.standard
+            && Self::selected(&state, trigger, id)?.iter().any(|step| {
+                if trigger == Trigger::Single {
+                    step.needs_admin && !crate::setup::trial_allowed(step)
+                } else {
+                    crate::setup::interactive(step)
+                }
+            }))
+    }
+
+    // Only a digest and a numeric selection cross the UAC boundary. Never pass a
+    // command, config path, secret or untrusted step ID on the command line.
+    fn manual_request(
+        state: &State,
+        trigger: Trigger,
+        id: Option<&str>,
+        sid: &str,
+    ) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let mode = match (trigger, id) {
+            (Trigger::Manual, None) => "all".to_string(),
+            (Trigger::Unfinished, None) => "unfinished".to_string(),
+            (Trigger::Single, Some(key)) => format!(
+                "trial-{}",
+                state
+                    .config
+                    .steps
+                    .iter()
+                    .position(|s| s.id == key)
+                    .ok_or("没有找到试跑任务")?
+            ),
+            (Trigger::Resume, Some(key)) => state
+                .config
+                .steps
+                .iter()
+                .position(|s| s.id == key)
+                .ok_or("找不到续跑的游戏")?
+                .to_string(),
+            _ => return Err("本次运行方式无效".into()),
+        };
+        let selected = Self::selected(state, trigger, id)?;
+        if trigger != Trigger::Single && !selected.iter().any(crate::setup::interactive) {
+            return Err("运行范围已改变，请重新点击运行。".into());
+        }
+        let mut normalized = state.config.clone();
+        let headers = std::mem::take(&mut normalized.notification.webhook_headers)
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let value = serde_json::json!([
+            sid,
+            mode,
+            normalized,
+            headers,
+            selected,
+            state.history.first().map(|r| &r.id)
+        ]);
+        let digest: String = Sha256::digest(value.to_string())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        Ok(format!("--manual-once {mode} {digest}"))
+    }
+
+    pub fn start_confirmed(self: &Arc<Self>, mode: &str, digest: &str, sid: &str) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if self.standard {
+            return Err("本次未获得管理员权限".into());
+        }
+        let (trigger, id) = match mode {
+            "all" => (Trigger::Manual, None),
+            "unfinished" => (Trigger::Unfinished, None),
+            index => (
+                if index.starts_with("trial-") {
+                    Trigger::Single
+                } else {
+                    Trigger::Resume
+                },
+                Some(
+                    index
+                        .strip_prefix("trial-")
+                        .unwrap_or(index)
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| state.config.steps.get(n))
+                        .ok_or("续跑位置已改变")?
+                        .id
+                        .clone(),
+                ),
+            ),
+        };
+        let lease = crate::setup::run_lock(&self.paths.config_dir)?;
+        self.refresh_external(&mut state)?;
+        if serde_json::json!(self.paths.load_config()?) != serde_json::json!(state.config)
+            || Self::manual_request(&state, trigger, id.as_deref(), sid)?
+                != format!("--manual-once {mode} {digest}")
+        {
+            return Err("授权期间账户或设置已改变".into());
+        }
+        let plan = self.prepare_locked(&mut state, trigger, id.as_deref(), lease)?;
+        self.spawn(&mut state, plan)
+    }
+
+    pub fn access_request(&self, trigger: Trigger, id: Option<&str>) -> Result<Option<String>> {
+        if trigger != Trigger::Single && !self.needs_admin(trigger, id)? {
+            return Ok(None);
+        }
+        Self::manual_request(
+            &self.state.lock().unwrap(),
+            trigger,
+            id,
+            &system_ops::current_user_sid()?,
+        )
+        .map(Some)
+    }
+
+    pub fn run_once(&self, trigger: Trigger, id: Option<String>, confirmed: String) -> Result<()> {
+        let sid = system_ops::current_user_sid()?;
+        let dir = &self.paths.config_dir;
+        let args = {
+            let mut state = self.state.lock().unwrap();
+            if !self.standard
+                || state.quitting
+                || state.manual_worker
+                || state.active.is_some()
+                || state.companion.is_some()
+                || state.post.is_some()
+            {
+                return Err("请等当前任务结束后再运行".into());
+            }
+            let _lease = crate::setup::run_lock(dir)?;
+            self.refresh_external(&mut state)?;
+            let args = Self::manual_request(&state, trigger, id.as_deref(), &sid)?;
+            if args != confirmed {
+                return Err("运行内容已改变，请重新点击运行。".into());
+            }
+            state.manual_worker = true;
+            state.manual_stop = false;
+            args
+        };
+        (self.emit)(Event::Changed);
+        let result = system_ops::run_once(&args, || {
+            if let Some(remote) = fs::read(dir.join("wake-progress.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<WakeProgress>(&bytes).ok())
+            {
+                let mut state = self.state.lock().unwrap();
+                if state.companion.as_ref() != Some(&remote) {
+                    let quitting = state.quitting || state.manual_stop;
+                    state.companion = Some(remote);
+                    drop(state);
+                    if quitting {
+                        self.abort();
+                    }
+                    (self.emit)(Event::Changed);
+                }
+            }
+        });
+        let mut state = self.state.lock().unwrap();
+        state.manual_worker = false;
+        state.manual_stop = false;
+        state.companion = None;
+        let history = load_json(&dir.join("history.json"), |_| Ok(()));
+        let updated = history.map(|mut records: Vec<RunRecord>| {
+            history::keep_history(&mut records, scheduler::beijing_now().date_naive());
+            upgrade_recent_results(&mut records, &self.paths.log_dir, &state.config.steps);
+            state.history = records;
+        });
+        drop(state);
+        (self.emit)(Event::Changed);
+        result.and(updated)
+    }
+
+    pub fn start(self: &Arc<Self>, trigger: Trigger, id: Option<String>) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        let plan = self.prepare(&mut state, trigger, id.as_deref())?;
+        let result = self.spawn(&mut state, plan);
+        drop(state);
+        (self.emit)(Event::Changed);
+        result
+    }
+
+    fn prepare(&self, state: &mut State, trigger: Trigger, id: Option<&str>) -> Result<RunPlan> {
+        let lease = crate::setup::run_lock(&self.paths.config_dir)?;
+        self.prepare_locked(state, trigger, id, lease)
+    }
+
+    fn prepare_locked(
+        &self,
+        state: &mut State,
+        trigger: Trigger,
+        id: Option<&str>,
+        lease: File,
+    ) -> Result<RunPlan> {
+        if state.manual_worker || state.quitting || state.active.is_some() || state.post.is_some() {
+            return Err("任务链正忙，请等待当前任务或倒计时结束".into());
+        }
+        self.refresh_external(state)?;
+        state.companion = None;
+        if trigger == Trigger::Schedule && !self.standard {
+            let saved = self.paths.load_config()?;
+            if !saved.schedule.allow_elevated
+                || !saved.schedule.enabled
+                || serde_json::to_value(&saved).ok() != serde_json::to_value(&state.config).ok()
+            {
+                return Err("管理员定时授权或配置已变更，请重新检查".into());
+            }
+        }
+        if trigger == Trigger::Schedule
+            && state.consumed == state.pending_schedule
+            && state.consumed.is_some()
+        {
+            return Err("当天定时已由另一个实例执行".into());
+        }
+        let config = state.config.clone();
+        let steps = Self::selected(state, trigger, id)?;
         if trigger != Trigger::Single
             && steps.iter().any(crate::setup::interactive)
             && self.standard
         {
-            return Err("当前窗口为普通权限，无法直接运行含需提权游戏的整条链。请点击「以管理员身份重启」后再手动运行，或等待 Windows 定时自动唤醒。".into());
+            return Err("当前窗口为普通权限，无法直接运行含需提权游戏的整条链。请重新点击运行，按提示确认本次授权。".into());
         }
         let started_at = Utc::now();
         let id = format!(
@@ -612,7 +875,10 @@ impl Engine {
 
     pub fn abort(&self) {
         {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
+            if state.manual_worker {
+                state.manual_stop = true;
+            }
             if let Some(active) = &state.active {
                 active.cancel.store(true, Ordering::Release);
             } else if let Some(remote) = &state.companion {
@@ -639,30 +905,6 @@ impl Engine {
         }
     }
 
-    // Keep a tray click or a scheduled tick from starting a chain during UAC.
-    pub fn relaunch_as_admin(&self, launch: impl FnOnce() -> Result<bool>) -> Result<bool> {
-        if !self.standard {
-            return Ok(false);
-        }
-        {
-            let mut state = self.state.lock().unwrap();
-            if state.restarting
-                || state.quitting
-                || state.active.is_some()
-                || state.companion.is_some()
-                || state.post.is_some()
-            {
-                return Err("请等当前任务结束后再重启".into());
-            }
-            state.restarting = true;
-        }
-        let result = launch();
-        if !matches!(result, Ok(true)) {
-            self.state.lock().unwrap().restarting = false;
-        }
-        result
-    }
-
     pub fn begin_quit(&self) {
         self.state.lock().unwrap().quitting = true;
         self.abort();
@@ -671,12 +913,16 @@ impl Engine {
 
     pub fn busy(&self) -> bool {
         let state = self.state.lock().unwrap();
-        state.active.is_some() || state.post.is_some()
+        state.manual_worker || state.active.is_some() || state.post.is_some()
     }
 
     pub fn quit_if_idle(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        if state.active.is_some() || state.post.is_some() || state.pending_schedule.is_some() {
+        if state.manual_worker
+            || state.active.is_some()
+            || state.post.is_some()
+            || state.pending_schedule.is_some()
+        {
             return false;
         }
         state.quitting = true;
@@ -740,6 +986,9 @@ impl Engine {
 
     pub fn tick(self: &Arc<Self>, now: DateTime<chrono::FixedOffset>) -> bool {
         let mut state = self.state.lock().unwrap();
+        if state.manual_worker {
+            return false;
+        }
         let date = Some(now.date_naive());
         let standard = self.standard;
         if !standard && !state.config.schedule.allow_elevated {
@@ -807,11 +1056,7 @@ impl Engine {
         if scheduler::due(&state.config.schedule, now, state.consumed) {
             state.pending_schedule = date;
         }
-        if state.restarting
-            || state.pending_schedule != date
-            || state.active.is_some()
-            || state.post.is_some()
-        {
+        if state.pending_schedule != date || state.active.is_some() || state.post.is_some() {
             return false;
         }
         let started = self
@@ -1335,6 +1580,7 @@ mod tests {
             capture_on_failure: true,
             avatar_path: None,
             setup_game: None,
+            needs_admin: false,
         }
     }
 
@@ -1523,26 +1769,151 @@ mod tests {
     }
 
     #[test]
-    fn restart_cancellation_preserves_window_and_manual_permission_guard() {
+    fn manual_access_is_scoped_and_bound_to_user_config_and_selection() {
         let (_dir, mut engine) = engine();
+        let mut config = engine.snapshot().config;
+        config.steps = vec![step("04-genshin", "exit /b 0"), step("simple", "exit /b 0")];
+        config
+            .notification
+            .webhook_headers
+            .insert("private".into(), "sensitive".into());
+        config
+            .notification
+            .webhook_headers
+            .insert("another".into(), "value".into());
+        write_json(&engine.paths.config_dir.join("config.json"), &config).unwrap();
+        engine.state.lock().unwrap().config = engine.paths.load_config().unwrap();
+        assert!(engine.needs_admin(Trigger::Manual, None).unwrap());
+        assert!(!engine.needs_admin(Trigger::Resume, Some("simple")).unwrap());
+        assert!(!engine
+            .needs_admin(Trigger::Single, Some("04-genshin"))
+            .unwrap());
+        let args =
+            Engine::manual_request(&engine.state.lock().unwrap(), Trigger::Manual, None, "sid")
+                .unwrap();
+        assert!(!args.contains("sensitive"));
+        let digest = args.strip_prefix("--manual-once all ").unwrap();
+        assert_eq!(digest.len(), 64);
+        assert!(engine.start_confirmed("all", digest, "sid").is_err());
+        Arc::get_mut(&mut engine).unwrap().standard = false;
+        assert!(engine.start_confirmed("all", digest, "wrong").is_err());
+        assert!(engine.start_confirmed("unfinished", digest, "sid").is_err());
+        assert!(engine.start_confirmed("0", digest, "sid").is_err());
+        config.steps[0].name = "changed".into();
+        write_json(&engine.paths.config_dir.join("config.json"), &config).unwrap();
+        assert!(engine.start_confirmed("all", digest, "sid").is_err());
+        write_json(
+            &engine.paths.config_dir.join("config.json"),
+            &engine.snapshot().config,
+        )
+        .unwrap();
+        engine.start_confirmed("all", digest, "sid").unwrap();
+        engine.wait_for_companion_run().unwrap();
+        assert_eq!(engine.snapshot().history[0].steps.len(), 2);
+        assert!(engine.start_confirmed("all", digest, "sid").is_err());
+        assert!(!engine.paths.config_dir.join("schedule-state.json").exists());
+    }
+
+    #[test]
+    fn canceled_or_incomplete_registration_preserves_the_previous_schedule() {
+        let (_dir, engine) = engine();
+        let mut old = engine.snapshot().config;
+        old.steps = vec![step("04-genshin", "exit /b 0")];
+        old.schedule.manual_only = true;
+        engine.state.lock().unwrap().config = old.clone();
+        let path = engine.paths.config_dir.join("config.json");
+        write_json(&path, &old).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut schedule = crate::config::ScheduleConfig {
+            enabled: true,
+            time_hhmm: "05:30".into(),
+            ..Default::default()
+        };
+        assert!(engine
+            .configure_with(old.clone(), schedule.clone(), false, |_, _, _, _| panic!())
+            .is_err());
+        schedule.allow_elevated = true;
+        assert!(engine
+            .configure_with(old.clone(), schedule.clone(), false, |_, _, _, _| Err(
+                "cancel".into()
+            ))
+            .is_err());
+        assert!(engine
+            .configure_with(old.clone(), schedule.clone(), false, |_, _, _, _| Ok(
+                Default::default()
+            ))
+            .is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(!engine.snapshot().config.schedule.enabled);
+        engine
+            .configure_with(old, schedule, false, |time, days, replace, elevated| {
+                assert_eq!(time, "05:30");
+                assert!(days.is_empty() && !replace && elevated);
+                Ok(system_ops::WakeTaskStatus::fixture())
+            })
+            .unwrap();
+        let saved = engine.paths.load_config().unwrap().schedule;
+        assert!(saved.enabled && saved.allow_elevated && !saved.manual_only);
+    }
+
+    #[test]
+    fn marked_custom_step_requests_access_without_granting_a_timer() {
+        let (_dir, engine) = engine();
+        let mut custom = step("custom", "exit /b 0");
+        custom.needs_admin = true;
+        engine.state.lock().unwrap().config.steps = vec![custom];
+        assert!(engine.needs_admin(Trigger::Manual, None).unwrap());
+        assert!(engine.needs_admin(Trigger::Single, Some("custom")).unwrap());
+        assert!(engine.snapshot().requires_admin);
+        assert!(!engine.snapshot().config.schedule.allow_elevated);
+        assert!(!engine.snapshot().config.schedule.enabled);
+    }
+
+    #[test]
+    fn explicit_trial_limits_worker_to_one_disabled_step() {
+        let (_dir, mut engine) = engine();
+        let mut cfg = engine.snapshot().config;
+        cfg.steps = vec![step("before", "exit /b 1"), step("manual", "exit /b 0")];
+        cfg.steps[1].enabled = false;
+        write_json(&engine.paths.config_dir.join("config.json"), &cfg).unwrap();
+        engine.state.lock().unwrap().config = cfg;
+        let args = Engine::manual_request(
+            &engine.state.lock().unwrap(),
+            Trigger::Single,
+            Some("manual"),
+            "sid",
+        )
+        .unwrap();
+        let digest = args.strip_prefix("--manual-once trial-1 ").unwrap();
+        Arc::get_mut(&mut engine).unwrap().standard = false;
+        assert!(engine.start_confirmed("trial-0", digest, "sid").is_err());
+        engine.start_confirmed("trial-1", digest, "sid").unwrap();
+        engine.wait_for_companion_run().unwrap();
+        let snap = engine.snapshot();
+        assert_eq!(snap.history[0].trigger, Trigger::Single);
+        assert_eq!(snap.history[0].steps.len(), 1);
+        assert_eq!(snap.history[0].steps[0].id, "manual");
+        assert!(!snap.config.steps[1].enabled);
+    }
+
+    #[test]
+    fn ordinary_window_rejects_unconfirmed_manual_and_busy_worker() {
+        let (_dir, engine) = engine();
         engine.state.lock().unwrap().config.steps = vec![step("04-genshin", "exit /b 0")];
         assert!(!engine.snapshot().is_elevated);
         assert!(engine.snapshot().requires_admin);
-        assert!(!engine
-            .relaunch_as_admin(|| {
-                assert!(engine.relaunch_as_admin(|| panic!()).is_err());
-                Ok(false)
-            })
-            .unwrap());
         assert!(engine
             .start(Trigger::Manual, None)
             .unwrap_err()
             .contains("当前窗口为普通权限"));
-        assert!(engine.relaunch_as_admin(|| Err("失败".into())).is_err());
-        assert!(engine.relaunch_as_admin(|| Ok(true)).unwrap());
-        Arc::get_mut(&mut engine).unwrap().standard = false;
-        assert!(engine.snapshot().is_elevated);
-        assert!(!engine.relaunch_as_admin(|| panic!()).unwrap());
+        engine.state.lock().unwrap().manual_worker = true;
+        assert!(engine.busy());
+        assert!(!engine.quit_if_idle());
+        assert!(engine
+            .start(Trigger::Single, Some("04-genshin".into()))
+            .is_err());
+        engine.abort();
+        assert!(engine.snapshot().stopping);
     }
 
     #[test]

@@ -23,7 +23,7 @@ The [agent guide](AGENTS.md) covers setup, approval, updates and rollback. Run t
 
 The default destination is `%LOCALAPPDATA%\Programs\ChainPilot`. Only detected games are eligible for assistant installation. New steps start disabled. Use **新手指引** to sign in, try each step and confirm that it runs independently. Games requiring elevation start in trial-only mode until you opt in. Scheduled desktop automation needs a logged-in user and usually an unlocked desktop.
 
-The eight-item guide saves progress locally. Confirm each account and assistant task, run a trial and check its in-game result. Changed commands or paths require a new check. You can skip disabled games and optional settings. App-only schedules require ChainPilot to remain open. Review all enabled steps before starting a run, waiting for a schedule or leaving the guide.
+Open chainpilot.exe in its permanent folder. First launch opens the guide. Choose a game, connect or download the verified assistant, sign in and select tasks in its own window. Run a test and confirm the in-game result before enabling it. Choose manual operation or a time. The dashboard offers a repair action for an outdated Windows registration.
 
 ## Download
 
@@ -82,13 +82,15 @@ See the [catalog](setup/catalog.json) for pinned versions, checksums, working di
 
 Genshin Impact, Star Rail, Wuthering Waves, NTE and Honkai Impact 3rd require elevation. ZZZ defaults to ordinary privilege. Test each game first. A one-time Windows approval for a supported trial does not authorize future runs. Close an elevated trial manually if it times out or is aborted.
 
-New and legacy configurations default to `schedule.allow_elevated=false` and `LeastPrivilege`. To opt in, turn on **允许管理员权限无人值守运行（需提权游戏必填）** in Settings or the guide, save the schedule and register `\ChainPilot\DailyWake` with Windows. Check the actual `HighestAvailable` level on the dashboard. The account must already have the required rights. An ordinary tray alone cannot schedule a chain that needs administrator rights.
+The guide chooses the required run level, asks for consent and verifies the Windows task before saving the new schedule. Declining leaves the previous schedule intact. Advanced Settings also supports app-only timers. An ordinary tray cannot schedule an administrator chain alone.
 
-**Risk** — Every enabled program, script, hook and cleanup action may run with administrator rights without another prompt. Keep the installation, helpers and configuration private and trusted. Turning the switch off blocks future elevated scheduling. Re-register or remove the old Windows task. Cancelling registration can leave the app schedule saved.
+Manual runs use a separate one-time Windows approval when the selected steps require elevation. ChainPilot keeps the ordinary window open and starts the requested selection immediately after approval. A failed custom step can be retried individually with explicit approval.
+
+**Risk** — Every enabled program, script, hook and cleanup action may run with administrator rights without another prompt. Keep the installation, helpers and configuration private and trusted. Turning the switch off blocks future elevated scheduling. Re-register or remove the old Windows task. In advanced Settings the app schedule is saved separately.
 
 Use the same `-InstallDir D:\Apps\ChainPilot` for every command on a custom installation. For a reviewed chain with an existing schedule, quit the tray and use `.\setup.ps1 -Mode Wake -InstallDir D:\Apps\ChainPilot -AllowElevatedWake`. With Apply, pair the switch with `-EnableWake`, a time and a day selection.
 
-Doctor and the guide query the configured local March7th CLI with `m7a.exe --status` for up to five seconds. Review the disclaimer yourself in March7th Launcher. Diagnostics retain the latest result for each step across runs. Explicit internal failures in the last 64 KiB of a step log yield a warning even on exit code zero and suppress completion actions. Verify rewards in the game.
+Doctor queries the configured local March7th CLI with `m7a.exe --status` for up to five seconds. Review the disclaimer yourself in March7th Launcher. Diagnostics retain the latest result for each step across runs. Explicit internal failures in the last 64 KiB of a step log yield a warning even on exit code zero and suppress completion actions. Verify rewards in the game.
 
 Custom pipelines can put preparation and updates first, then run each game and restore the environment. Test each part independently. Avoid duplicating device changes or cleaning up unrelated processes by name. Existing custom steps are kept by default. No other repository is required.
 

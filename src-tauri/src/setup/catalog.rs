@@ -28,7 +28,7 @@ pub struct Entry {
     pub requires_admin: bool,
     pub name: String,
     pub tool: String,
-    game_files: Vec<String>,
+    pub game_files: Vec<String>,
     game_dirs: Vec<String>,
     tool_dirs: Vec<String>,
     pub commands: Vec<Command>,
@@ -76,14 +76,14 @@ pub fn local(path: &Path) -> bool {
             .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
-pub(super) fn regular(path: &Path, dir: bool) -> bool {
+pub(crate) fn regular(path: &Path, dir: bool) -> bool {
     // Do not recurse into junctions/cloud placeholders.
     path.symlink_metadata().is_ok_and(|m| {
         m.file_attributes() & 0x400 == 0 && if dir { m.is_dir() } else { m.is_file() }
     })
 }
 
-pub(super) fn fixed_local_file(path: &Path) -> bool {
+pub(crate) fn fixed_local_file(path: &Path) -> bool {
     let Some(root) = path.ancestors().last() else {
         return false;
     };
@@ -249,7 +249,7 @@ impl Entry {
         })
     }
 
-    fn build(&self, root: &Path) -> Option<StepConfig> {
+    pub(crate) fn build(&self, root: &Path) -> Option<StepConfig> {
         let launch = self.commands.iter().find(|cmd| {
             regular(&root.join(&cmd.exe), false)
                 && cmd
@@ -282,6 +282,7 @@ impl Entry {
             icon: "gamepad".into(),
             avatar_path: None,
             setup_game: None,
+            needs_admin: false,
             capture_on_failure: false,
         })
     }
@@ -380,7 +381,7 @@ pub fn interactive(step: &StepConfig) -> bool {
             .map(|e| e.id)
             .collect()
     });
-    game_id(step).is_some_and(|game| ADMIN.iter().any(|id| id == game))
+    step.needs_admin || game_id(step).is_some_and(|game| ADMIN.iter().any(|id| id == game))
 }
 
 // A trial may request UAC only for the fixed adapter and its original arguments.
@@ -399,7 +400,8 @@ pub fn trial_allowed(step: &StepConfig) -> bool {
         return false;
     }
     entries().iter().any(|entry| {
-        step.id == format!("cp.{}", entry.id)
+        entry.requires_admin
+            && step.id == format!("cp.{}", entry.id)
             && entry
                 .previous_root(step)
                 .and_then(|root| entry.build(&root))

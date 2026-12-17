@@ -366,6 +366,8 @@ function StepEditor({ step, groups, pending, isNew, template, close, save }: {
             <span>主程序退出即继续（不等待已脱离后台进程）</span>
             <input type="checkbox" checked={draft.detached_children} onChange={event => patch('detached_children', event.target.checked)} />
           </label>
+          <div className="setting-row"><div>额外要求管理员权限<small>适用于自定义任务。关闭后，内置游戏仍按自身要求申请权限。</small></div>
+            <Switch label="额外要求管理员权限" checked={!!draft.needs_admin} set={value => patch('needs_admin', value)} /></div>
           <Field label="前置命令" hint="可选，由 cmd.exe 执行。"><textarea rows={2} value={draft.pre_command ?? ''}
             onChange={event => patch('pre_command', event.target.value || null)} /></Field>
           <Field label="后置命令" hint="可选，由 cmd.exe 执行。"><textarea rows={2} value={draft.post_command ?? ''}

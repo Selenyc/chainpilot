@@ -1,5 +1,5 @@
 import { call } from './api.ts'
-import { readiness, wakeLevel } from './guide-model.ts'
+import { nextAction, readiness, wakeLevel } from './guide-model.ts'
 import type { DashboardHealth } from './guide-model.ts'
 import { useEffect, useState, useMemo } from 'react'
 import { duration, groupSteps, beijingDateKey, statusLabel, summarizeToday } from './model.ts'
@@ -19,8 +19,8 @@ const metrics = [
   { key: 'aborted', label: '已中止', icon: 'stop', tone: 'aborted' },
 ] as const
 
-export function Dashboard({ state, now, pending, run, restart, abort, inspect, edit }: {
-  state: Snapshot; now: number; pending: boolean; run: Run; restart: () => void; abort: () => void; inspect: Inspect; edit: () => void
+export function Dashboard({ state, now, pending, run, guide, abort, inspect, edit }: {
+  state: Snapshot; now: number; pending: boolean; run: Run; guide: (page: number, step?: string) => void; abort: () => void; inspect: Inspect; edit: () => void
 }) {
   const date = new Date(now)
   const today = beijingDateKey(date)
@@ -37,6 +37,7 @@ export function Dashboard({ state, now, pending, run, restart, abort, inspect, e
     window.addEventListener('focus', refresh)
     return () => { active = false; window.removeEventListener('focus', refresh) }
   }, [revision])
+  const action = nextAction(config, state.requires_admin, health)
   const healthSummary = health && readiness(config, health)
   const fallback = unavailable ? '读取失败' : '检查中'
   const activeId = progress?.step_id ?? null
@@ -57,12 +58,11 @@ export function Dashboard({ state, now, pending, run, restart, abort, inspect, e
 
   return <>
     <section className="panel environment-status" aria-label="定时体检">
-      <div className="window-access">
-        {state.is_elevated ? <strong>管理员模式</strong> : <>
-          <span>普通权限窗口</span>
-          <button disabled={locked} onClick={restart}>以管理员重启</button>
-        </>}
-      </div>
+      <header><div><strong>{!health && !unavailable ? '正在检查游戏和定时…' : unavailable ? '暂时无法检查自动运行。' : action.text}</strong>
+        {state.is_elevated && <p>当前窗口以管理员身份运行。</p>}</div>
+        <button className={action.page === 2 ? '' : 'primary'} disabled={locked} onClick={() => guide(action.page, action.step)}>{action.button}<span aria-hidden="true">→</span></button>
+      </header>
+      <details><summary>查看检查结果</summary>
       <div className="status-grid">
         <div className="hardware-tile"><span>定时状态</span><strong>{healthSummary?.timer ?? fallback}</strong></div>
         <div className="hardware-tile"><span>Windows 唤醒权限等级</span><strong>{health ? wakeLevel(health.wake) : fallback}</strong></div>
@@ -72,6 +72,7 @@ export function Dashboard({ state, now, pending, run, restart, abort, inspect, e
       </div>
       {!!healthSummary?.problems.length && <details><summary>查看问题和处理建议</summary>
         {healthSummary.problems.map(problem => <p key={problem}>{problem}</p>)}</details>}
+      </details>
     </section>
     <section className="panel hero" aria-label="今日总览">
       <div className="hero-body">

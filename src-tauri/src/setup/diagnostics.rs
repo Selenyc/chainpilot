@@ -120,7 +120,12 @@ fn log_hint(log: &str) -> Option<Hint> {
 }
 
 fn classify(s: &StepRecord, root: &Path) -> (&'static str, &'static str) {
-    let log = tail(root, s.step_log_path.as_deref()).unwrap_or_default();
+    let mut log = tail(root, s.step_log_path.as_deref()).unwrap_or_default();
+    // An early Windows launch failure may have no step log.
+    if let Some(error) = &s.error {
+        log.push('\n');
+        log.push_str(&error.to_lowercase());
+    }
     if s.status != Status::Aborted {
         if let Some(hint) = log_hint(&log) {
             return hint;
@@ -149,7 +154,9 @@ fn classify(s: &StepRecord, root: &Path) -> (&'static str, &'static str) {
             "consent_cancelled",
             "上次取消了系统授权。请核对程序路径和权限用途后再决定是否试跑。",
         )
-    } else if log.contains("os error 740")
+    } else if log.contains("os error 740)")
+        || log.contains("winerror 740]")
+        || log.contains("需要管理员权限")
         || log.contains("requires admin privileges")
         || log.contains("请求的操作需要提升")
     {
@@ -242,6 +249,23 @@ mod tests {
         }
         assert!(log_hint("主菜单\n执行任务\n主菜单\n主菜单").is_none());
         assert!(business_failure("[error] 已恢复\n检查每日奖励结果：已领取").is_none());
+    }
+
+    #[test]
+    fn windows_consent_errors_without_logs() {
+        for (error, reason) in [
+            ("启动失败 (os error 740)", "requires_elevation"),
+            ("[WinError 740]", "requires_elevation"),
+            ("已取消 Windows 授权", "consent_cancelled"),
+            ("拒绝访问 (os error 5)", "access_denied"),
+            ("(os error 7400)", "failed"),
+        ] {
+            let record: StepRecord=serde_json::from_value(serde_json::json!({
+                "id":"test","name":"test","status":"failed","phase":"main","exit_code":null,"attempts":1,
+                "duration_ms":1,"error":error
+            })).unwrap();
+            assert_eq!(classify(&record, Path::new(".")).0, reason);
+        }
     }
 
     #[test]

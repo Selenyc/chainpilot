@@ -1,7 +1,7 @@
 //! Local setup API for the desktop guide and the PowerShell bootstrap.
 //! Only explicit health checks may query an already configured local m7a.exe.
 //! Never include the user's command arguments or webhook secrets in reports.
-mod catalog;
+pub(crate) mod catalog;
 pub mod diagnostics;
 use crate::{
     config::{self, Config, Result},
@@ -452,12 +452,22 @@ pub fn open_location(config: &Config, id: &str, website: bool) -> Result<()> {
 }
 
 pub fn guide(config: &Config) -> Result<Vec<catalog::Match>> {
+    guide_with(config, BTreeMap::new(), BTreeMap::new())
+}
+
+pub fn guide_with(
+    config: &Config,
+    games: BTreeMap<String, PathBuf>,
+    tools: BTreeMap<String, PathBuf>,
+) -> Result<Vec<catalog::Match>> {
     let root = env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|p| p.join("assistants")));
     catalog::scan(
         config,
         &Request {
+            games,
+            tools,
             tool_root: root,
             ..Default::default()
         },

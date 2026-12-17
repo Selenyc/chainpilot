@@ -2,7 +2,7 @@
 
 ## Supported releases
 
-Security fixes are issued for the latest 1.x release. The controls below describe v1.4.0.
+Security fixes are issued for the latest 1.x release. The controls below describe v1.5.0.
 
 ## Reporting a vulnerability
 
@@ -11,9 +11,10 @@ Use [GitHub private vulnerability reporting](https://github.com/Selenyc/chainpil
 ## Trust boundaries
 
 - Review `setup.ps1` and the deployment module before use. Start from a trusted release or a matching source tag. Verify the ZIP against its release checksum. A matching digest checks file integrity, not the safety of the upstream code.
-- Optional assistant downloads use pinned release hashes. Explicit update checks use GitHub release metadata. Review each upstream release and any self-updater before first use. Installation does not launch the assistant. Doctor and the guide may execute an already configured local `m7a.exe --status` as a standard user with a five-second timeout. This query runs third-party code. Verify the configured program before checking it. Use the default per-user installation directory or another private local directory.
+- Optional assistant downloads use pinned release hashes. Explicit update checks use GitHub release metadata. Review each upstream release and any self-updater before first use. Installation does not launch the assistant. Doctor may execute an already configured local `m7a.exe --status` as a standard user with a five-second timeout. This query runs third-party code. Verify the configured program before checking it. Use the default per-user installation directory or another private local directory.
 - Never submit passwords, tokens, full reports or unredacted configuration to an agent. The `setup-backups` directory can contain previous Webhook secrets.
 - Single-step trials of supported entry points requiring elevation ask Windows for one-time consent. Check the exact executable before allowing it. An elevated program is outside the normal Job Object. Abort and timeout stop waiting for it and the user must close it manually.
+- A manual run that needs elevation uses a separate UAC-confirmed worker. The desktop stays at ordinary privilege. A one-step elevated retry runs only the selected step, including any hooks and cleanup. The worker checks the account, configuration, selected steps and most recent run against a digest. The digest detects changes and is not an authentication credential. It does not verify the contents of executable files or scripts. Each launch still requires Windows approval from a standard window.
 - Ordinary steps and hooks execute with the permissions of the application process. Run the tray app with ordinary permissions and review every command, hook, and cleanup entry in shared configurations. Cleanup entries can match other applications in the same user's session.
 - Registration and removal require Windows approval. The logged-in user's interactive token and `LeastPrivilege` are the defaults. Missing `schedule.allow_elevated` defaults to false. Only opt in via Settings, the guide or `-AllowElevatedWake` with `-EnableWake` or `-Mode Wake` after reviewing the entire chain. Registration then uses `HighestAvailable` for that user. Windows determines the effective rights. The switch cannot grant administrator membership.
 - Elevated unattended execution is a persistent trust decision. The executable, helper updates, configuration, scripts, hooks and cleanup entries can change after registration. Anyone able to replace those files may cause code to run with your highest available privileges without another prompt. Use private local directories and restrict writes. Do not enable this mode on shared or untrusted installations.

@@ -35,6 +35,9 @@ pub struct StepConfig {
     /// Remember the selected executable when discovery used a custom root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_game: Option<String>,
+    /// Explicit user choice after a trial. Does not grant unattended consent.
+    #[serde(default)]
+    pub needs_admin: bool,
     #[serde(default = "enabled")]
     pub capture_on_failure: bool,
 }
