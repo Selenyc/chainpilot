@@ -31,10 +31,10 @@
 
 ## 下载便携包
 
-从同一版本下载 `chainpilot-v1.4.0-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。[Releases](https://github.com/Selenyc/chainpilot/releases)
+从 [发布页](https://github.com/Selenyc/chainpilot/releases) 的同一版本下载 `chainpilot-v1.5.1-windows-x64-portable.zip` 和 `SHA256SUMS.txt`。用 PowerShell 计算 ZIP 的 SHA-256，与校验表中同名文件的值比对。
 
 ```powershell
-Get-FileHash .\chainpilot-v1.4.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.5.1-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -44,7 +44,7 @@ Get-Content .\SHA256SUMS.txt
 
 1. 在「任务链」里点「新增步骤」或「从模板新增」。填写程序的绝对路径，或 PATH 中的程序名。运行 PowerShell 脚本时，执行程序可填 `powershell.exe`，参数填 `["-NoProfile","-File","C:\\Scripts\\task.ps1"]`。
 2. 「试跑」只跑指定步骤。「一键运行全部」按顺序运行已启用步骤。「继续未完成」只跑北京时间今天最近一次未成功的已启用步骤，包括未跑和有警告的步骤。「从此续跑」从所选位置开始。结果可在「实时日志」和「历史战报」中查看。
-3. 在「设置」配置定时、开机自启、通知和收尾动作。关闭主窗口会隐藏到托盘。需要结束程序时，在托盘菜单点「退出」。
+3. 在「环境与设置」里调整定时、开机自启、通知和收尾动作，改完会自动保存。关闭主窗口会隐藏到托盘。需要结束程序时，在托盘菜单点「退出」。
 
 也可以试用便携包里的示例。先从设置打开配置目录，然后从托盘退出链航。在备份现有配置后，将 `config.example.json` 复制到配置目录并改名为 `config.json`。重新打开链航，试跑示例步骤即可看到一行输出。
 
@@ -138,7 +138,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.4.0
+node scripts/pack-release.mjs --tag v1.5.1
 .\tests\setup.test.ps1
 ```
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.5.1] — 2026-12-19
+
+- Save switches and selections immediately in Settings. Text, numbers and times save after a short pause or when you leave the field.
+- Finish pending saves before switching pages. Warn about invalid input or failed writes and let users retry without retyping. Updating the Windows wake task still requires separate approval.
+
 ## [1.5.0] — 2026-12-17
 
 - Guide first-time users through connecting a game, installing a verified helper, testing it and choosing a schedule in the same window.

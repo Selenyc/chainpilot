@@ -27,10 +27,10 @@ Open chainpilot.exe in its permanent folder. First launch opens the guide. Choos
 
 ## Download
 
-From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.4.0-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
+From [Releases](https://github.com/Selenyc/chainpilot/releases), download `chainpilot-v1.5.1-windows-x64-portable.zip` and `SHA256SUMS.txt` from the same release. In PowerShell, compare the hash with the line for that ZIP.
 
 ```powershell
-Get-FileHash .\chainpilot-v1.4.0-windows-x64-portable.zip -Algorithm SHA256
+Get-FileHash .\chainpilot-v1.5.1-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -127,7 +127,7 @@ Push-Location src-tauri
 cargo test --locked
 Pop-Location
 node scripts/build-release.mjs
-node scripts/pack-release.mjs --tag v1.4.0
+node scripts/pack-release.mjs --tag v1.5.1
 .\tests\setup.test.ps1
 ```
 
