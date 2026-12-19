@@ -297,7 +297,7 @@ async fn register_wake_task(
             .iter()
             .any(|s| s.enabled && setup::interactive(s))
     {
-        return Err("请开启管理员无人值守并保存，或停用需提权游戏".into());
+        return Err("请开启管理员无人值守，或停用需提权游戏".into());
     }
     if setup::missing(&config, &engine.paths.config_dir)
         .iter()
@@ -310,7 +310,7 @@ async fn register_wake_task(
         || days_of_week != config.schedule.weekdays
         || !config.steps.iter().any(|s| s.enabled)
     {
-        return Err("请先启用至少一个步骤，保存定时和星期后再授权".into());
+        return Err("请先启用至少一个步骤，等定时设置自动保存后再授权".into());
     }
     if std::env::var_os("CHAINPILOT_CONFIG_DIR").is_some() || !system_ops::is_standard_process() {
         return Err("请从普通权限的默认用户配置申请唤醒".into());

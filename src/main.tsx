@@ -11,6 +11,7 @@ import type { Config, LogLine, MatrixCell, Snapshot, Theme } from './model.ts'
 import { Pipeline } from './pipeline.tsx'
 import { Guide } from './guide.tsx'
 import { Settings } from './settings.tsx'
+import type { SettingsHandle } from './settings.tsx'
 import { Dialog, Empty, errorText, Icon, IconButton } from './ui.tsx'
 import './style.css'
 
@@ -45,10 +46,19 @@ function applyTheme(theme: Theme) {
 function App() {
   const [adminPrompt, setAdminPrompt] = useState<{ trigger: Parameters<Run>[0]; stepId: string | null; confirmed: string; error?: string } | null>(null)
   const [destination, setDestination] = useState<{ page: number; step?: string } | null>(null)
+  const settings = useRef<SettingsHandle>(null)
+  function navigate(next: Page, destination: { page: number; step?: string } | null = null) {
+    const show = () => {
+      setDestination(destination)
+      setGuideSection('')
+      setPage(next)
+      window.scrollTo(0, 0)
+    }
+    if (settings.current && next !== 'settings') settings.current.leave(show)
+    else show()
+  }
   const openGuide = (page?: number, step?: string) => {
-    setDestination(page === undefined ? null : { page, step })
-    setPage('guide')
-    window.scrollTo(0, 0)
+    navigate('guide', page === undefined ? null : { page, step })
   }
   const trayRun = useRef<Run>(() => {})
   const [guideSection, setGuideSection] = useState('')
@@ -63,7 +73,7 @@ function App() {
   const latestState = useRef<Snapshot | null>(null)
   const clearThrough = useRef(0)
   const requestId = useRef(0)
-  const requestBusy = useRef(false)
+  const requestBusy = useRef<{ done: Promise<void>; autosave: boolean } | null>(null)
   const theme = themeOverride ?? state?.config.ui.theme ?? 'system'
   const themeLoaded = state !== null
   useEffect(() => applyTheme(theme), [theme])
@@ -92,7 +102,7 @@ function App() {
     let buffer: LogLine[] = []
     const unlisten: (() => void)[] = []
     const register = (stop: () => void) => { if (disposed) stop(); else unlisten.push(stop) }
-    void call('launch_guide').then(open => { if (open && !disposed) setPage('guide') }).catch(report)
+    void call('launch_guide').then(open => { if (open && !disposed) openGuide() }).catch(report)
     void Promise.allSettled([
       listen('chainpilot:guide', () => { if (!disposed) openGuide() }).then(register),
       listen('chainpilot:manual', () => { if (!disposed) trayRun.current('manual') }).then(register),
@@ -137,18 +147,28 @@ function App() {
     return () => window.clearTimeout(timer)
   }, [message])
 
-  async function exclusive(work: () => Promise<void>) {
-    if (requestBusy.current) throw new Error('正在处理上一项操作，请稍候')
-    requestBusy.current = true
-    setPending(true)
-    try { await work() }
-    finally { requestBusy.current = false; setPending(false) }
+  // An input can blur just before a button click. Serialize the two writes
+  // without disabling the clicked button for a background save.
+  async function exclusive(work: () => Promise<void>, autosave = false) {
+    while (requestBusy.current) {
+      const active = requestBusy.current
+      if (!autosave && !active.autosave) throw new Error('正在处理上一项操作，请稍候')
+      await active.done.catch(() => {}) // The original caller reports its own error.
+    }
+    const done = Promise.resolve().then(work)
+    requestBusy.current = { done, autosave }
+    if (!autosave) setPending(true)
+    try { await done }
+    finally {
+      requestBusy.current = null
+      if (!autosave) setPending(false)
+    }
   }
 
   function perform(work: () => Promise<void>) { void exclusive(work).catch(report) }
   function open(work: () => Promise<void>) { void work().catch(report) }
 
-  async function save(change: (config: Config) => Config, confirmation: string) {
+  async function save(change: (config: Config) => Config, confirmation: string | null) {
     await exclusive(async () => {
       const snapshot = latestState.current
       if (!snapshot) return
@@ -158,14 +178,14 @@ function App() {
       const updated = { ...(latestState.current ?? snapshot), config }
       latestState.current = updated
       setState(updated)
-      flash(confirmation)
+      if (confirmation) flash(confirmation)
       try { await refresh() }
       catch (error) { flash(`已保存，读取最新状态失败 · ${errorText(error)}`, 'error') }
-    })
+    }, confirmation === null)
   }
 
   function changeTheme(next: Theme) {
-    if (next === theme || requestBusy.current) return
+    if (next === theme || themeOverride || pending) return
     setThemeOverride(next)
     void save(config => ({ ...config, ui: { theme: next } }), '主题已保存')
       .catch(report).finally(() => setThemeOverride(null))
@@ -198,7 +218,7 @@ function App() {
     authorizing.current = true
     const { trigger, stepId, confirmed } = adminPrompt
     setAdminPrompt(null)
-    setPage('today')
+    navigate('today')
     try { await call('run_once', { trigger, stepId, confirmed }) }
     catch (error) { setAdminPrompt({ trigger, stepId, confirmed, error: errorText(error) }) }
     finally { authorizing.current = false; void refresh().catch(report) }
@@ -215,7 +235,7 @@ function App() {
         <div className={`state-indicator${countdown ? ' state-countdown' : active ? ' state-active' : ''}`}><i />{activeLabel}</div>
       </div>
       <nav aria-label="主导航">{pageKeys.map(key => <button key={key} aria-current={page === key ? 'page' : undefined}
-        onClick={() => { setDestination(null); setGuideSection(''); setPage(key); window.scrollTo(0, 0) }}><Icon name={pages[key].icon} /><span>{pages[key].label}</span></button>)}</nav>
+        onClick={() => navigate(key)}><Icon name={pages[key].icon} /><span>{pages[key].label}</span></button>)}</nav>
       <div className="sidebar-bottom">
         <div className="sidebar-label">外观</div>
         <div className="sidebar-tools">
@@ -264,11 +284,10 @@ function App() {
           clearThrough.current = await call('clear_logs')
           setLogs(existing => mergeLogs(existing, [], clearThrough.current))
         })} />}
-      {page === 'settings' && guideSection && <button className="guide-return" onClick={() => {
-        setGuideSection(''); setPage('guide'); window.scrollTo(0, 0)
-      }}>← 返回新手指引（请先保存修改）</button>}
-      {state && page === 'settings' && <Settings section={guideSection} config={state.config} pending={pending} flash={flash}
-        save={settings => save(config => ({ ...config, ...settings }), '设置已保存')} />}
+      {page === 'settings' && guideSection && <button className="guide-return" onClick={() => navigate('guide', destination)}>
+        ← 返回新手指引</button>}
+      {state && page === 'settings' && <Settings ref={settings} section={guideSection} config={state.config} pending={pending} flash={flash}
+        save={values => save(config => ({ ...config, ...values }), null)} />}
     </main>
     {message && <div className={`toast ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
       <Icon name={message.kind === 'error' ? 'failure' : 'check'} /><span>{message.text}</span>

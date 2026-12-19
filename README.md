@@ -58,7 +58,8 @@ Use absolute paths for overrides. If the work directory is empty, child commands
 - Each step can run a `cmd.exe` pre-hook, a main executable, and a `cmd.exe` post-hook. The timeout applies independently to each invocation. A pre-hook failure skips the main executable. The post-hook still runs unless the run was aborted. The main executable is the only invocation retried.
 - After an exhausted failure, the chain proceeds to the next enabled step. Normally it waits for processes assigned to the Job Object and stops them on timeout or abort. Enable `detached_children` to continue when the main program exits without waiting for descendants that have detached into the background.
 - Enter an exact `.exe` basename for optional cleanup. Cleanup is limited to your user and session. An unrelated application in the same session can have the same name.
-- Schedules use Beijing time (UTC+8). Save the schedule and register the optional Windows wake task in Settings to start silently one minute early. ChainPilot exits after the scheduled chain and countdown finish unless its window is visible. Windows requests administrator confirmation to register or remove it. The default uses ordinary privileges in the logged-in account. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
+- **环境与设置** saves switches and selections immediately. Text and number fields save when you pause typing or leave the field. If input is invalid or a write fails, ChainPilot warns you before leaving the page.
+- Schedules use Beijing time (UTC+8). Register or update the optional Windows wake task separately in Settings to start silently one minute early. ChainPilot exits after the scheduled chain and countdown finish unless its window is visible. Windows requests administrator confirmation to register or remove it. The default uses ordinary privileges in the logged-in account. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
 - A trigger received while busy waits until the chain and countdown are idle on the same day. A successful worker launch consumes the day's slot. Missed triggers are not backfilled. Re-register any old wake task in Settings to apply the new privilege and instance policy.
 - Failure screenshots are off by default. With both the global and step switches enabled, failures capture the primary display before forced termination or cleanup and write a local PNG beside the default logs directory. The default retention is 14 days. Mute, HDR, and Bluetooth are restored on a best-effort basis. A forced exit or device change can prevent restoration.
 - Completion actions run after a successful chain and a cancellable countdown of 5–3600 seconds. The `sleep` action requests Windows hibernation. Availability depends on Windows power settings. Single-step tests record their results without sending completion notifications or launching completion actions.
@@ -98,7 +99,7 @@ For on-demand maintenance, quit the tray app and run `.\setup.ps1 -Mode CheckUpd
 
 ## Webhook
 
-Enter an HTTP(S) endpoint under **设置 → 通知**. ChainPilot sends JSON by HTTP POST. Enter optional headers as a JSON object and use **发送测试通知** to test the current fields before saving them.
+Enter an HTTP(S) endpoint under **环境与设置 → 通知**. ChainPilot sends JSON by HTTP POST. Enter optional headers as a JSON object. Only clicking **发送测试通知** sends a test notification.
 
 Headers:
 

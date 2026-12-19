@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { elevationLabel, elevationRisk, wakeDetails, wakeLevel } from './guide-model.ts'
 import { call } from './api.ts'
 import { actionLabel, parseHeaders } from './model.ts'
 import type { Action, Config, EnvironmentStatus, WakeTaskStatus } from './model.ts'
+import { createSettingsSaver, settingsDraft } from './settings-model.ts'
+import type { SaveStatus, SettingsConfig } from './settings-model.ts'
 import { dateTime, Dialog, errorText, Field, Icon, Switch, week } from './ui.tsx'
 import type { IconName } from './ui.tsx'
 
 type Environment = Config['environment']
-type SettingsConfig = Pick<Config, 'autostart' | 'schedule' | 'environment' | 'post_action' | 'notification'>
+export type SettingsHandle = { leave: (proceed: () => void) => void }
 
 function SettingsCard({ title, icon, children }: { title: string; icon: IconName; children: ReactNode }) {
   return <section id={title} className="panel settings-card"><h2><Icon name={icon} />{title}</h2>{children}</section>
@@ -25,17 +27,40 @@ function wakeLabel(wake: WakeTaskStatus | null) {
   return !wake ? '未知' : !wake.exists ? '未注册' : wake.requires_update ? '需要更新' : !wake.enabled ? '已停用' : wake.wake_to_run ? '唤醒已开启' : '未开启唤醒'
 }
 
-export function Settings({ section, config, save, pending, flash }: {
+export function Settings({ ref, section, config, save, pending, flash }: {
+  ref: Ref<SettingsHandle>
   section?: string
   config: Config; save: (settings: SettingsConfig) => Promise<void>; pending: boolean
   flash: (message: string, kind?: 'error' | 'ok') => void
 }) {
   useEffect(() => { if (section) document.getElementById(section)?.scrollIntoView() }, [section])
-  const [draft, setDraft] = useState<SettingsConfig>(() => ({
-    autostart: config.autostart, schedule: config.schedule, environment: config.environment,
-    post_action: config.post_action, notification: config.notification,
-  }))
-  const [headers, setHeaders] = useState(JSON.stringify(config.notification.webhook_headers, null, 2))
+  const [draft, setDraft] = useState(() => settingsDraft(config))
+  const [status, setStatus] = useState<SaveStatus>({ phase: 'idle', message: '修改会自动保存' })
+  const [saver] = useState(() => createSettingsSaver(config, save, setStatus))
+  const [blocked, setBlocked] = useState<{ message: string; proceed: () => void } | null>(null)
+  const leaving = useRef(0)
+  useImperativeHandle(ref, () => ({
+    async leave(proceed) {
+      const ticket = ++leaving.current
+      const message = await saver.finish()
+      if (ticket !== leaving.current) return
+      if (message) setBlocked({ message, proceed })
+      else proceed()
+    },
+  }), [saver])
+  useEffect(() => {
+    const flush = () => { void saver.flush() }
+    const hidden = () => { if (document.hidden) flush() }
+    window.addEventListener('blur', flush)
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      window.removeEventListener('blur', flush)
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', hidden)
+      flush()
+    }
+  }, [saver])
   const [environment, setEnvironment] = useState<EnvironmentStatus | null>(null)
   const [wake, setWake] = useState<WakeTaskStatus | null>(null)
   const [statusError, setStatusError] = useState('')
@@ -66,31 +91,31 @@ export function Settings({ section, config, save, pending, flash }: {
     return () => { ++revision.current; window.clearInterval(timer) }
   }, [refresh])
 
-  function update<K extends keyof SettingsConfig>(key: K, value: SettingsConfig[K]) {
-    setDraft(previous => ({ ...previous, [key]: value }))
+  function update(patch: Partial<typeof draft>, defer = false) {
+    const next = { ...draft, ...patch }
+    setDraft(next)
+    saver.change(next, defer)
   }
   function env<K extends keyof Environment>(key: K, value: Environment[K]) {
-    setDraft(previous => ({ ...previous, environment: { ...previous.environment, [key]: value } }))
+    update({ environment: { ...draft.environment, [key]: value } }, typeof value === 'number')
   }
-  const schedule = (value: Partial<Config['schedule']>) => setDraft(previous => ({ ...previous, schedule: { ...previous.schedule, ...value } }))
-  const notification = (value: Partial<Config['notification']>) => setDraft(previous => ({ ...previous, notification: { ...previous.notification, ...value } }))
-  const notificationConfig = () => ({ ...draft.notification, webhook_headers: parseHeaders(headers) })
-
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    try { await save({ ...draft, notification: notificationConfig() }) }
-    catch (error) { flash(errorText(error), 'error') }
-  }
+  const schedule = (value: Partial<Config['schedule']>) =>
+    update({ schedule: { ...draft.schedule, ...value } }, 'time_hhmm' in value)
+  const notification = (value: Partial<typeof draft.notification>) =>
+    update({ notification: { ...draft.notification, ...value } }, !('desktop_enabled' in value))
 
   async function testNotification() {
     setWorking(true)
     try {
-      await call('test_notification', { config: notificationConfig() })
+      await call('test_notification', {
+        config: { ...draft.notification, webhook_headers: parseHeaders(draft.notification.webhook_headers) },
+      })
       flash('测试通知已发送')
     } catch (error) { flash(errorText(error), 'error') }
     finally { setWorking(false) }
   }
 
+  const unsaved = status.phase === 'invalid' || status.phase === 'failed'
   const { enabled, time_hhmm, weekdays } = draft.schedule
   const hasStep = config.steps.some(step => step.enabled)
   const saved = draft.schedule.allow_elevated === config.schedule.allow_elevated && enabled === config.schedule.enabled && time_hhmm === config.schedule.time_hhmm
@@ -129,14 +154,18 @@ export function Settings({ section, config, save, pending, flash }: {
 
   return <>
     <section className="panel environment-status" aria-busy={refreshing}>
-      <header><h2>本机环境</h2><button disabled={refreshing || working} onClick={() => void refresh()}>
+      <header><h2>本机环境</h2>
+        <span role="status" className="settings-save-status">{unsaved ? '有修改未保存' : status.message}</span>
+        <button disabled={refreshing || working} onClick={() => void refresh()}>
         <Icon name="refresh" />{refreshing ? '刷新中' : '刷新状态'}</button></header>
       <div className="status-grid">{hardware.map(({ icon, label, value }) => <div className="hardware-tile" key={label}>
         <span><Icon name={icon} />{label}</span><strong>{value}</strong>
       </div>)}</div>
       {statusError && <p className="error-text">{statusError}</p>}
     </section>
-    <form className="settings" onSubmit={event => void submit(event)}>
+    <div className="settings" onBlur={event => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) void saver.flush()
+    }}>
       <div className="settings-grid">
         <SettingsCard title="运行环境" icon="shield">
           <ToggleRow label="运行时静音" value={current.mute_during_run}
@@ -188,7 +217,7 @@ export function Settings({ section, config, save, pending, flash }: {
             {wake?.exists && !wake.current_install && <p>已有任务指向其他程序或账户。更新会改用当前程序。</p>}
             {(wake?.requires_update || mismatch) && <p>Windows 任务与当前设置不一致，请更新自动启动。</p>}
             <p>{time_hhmm ? `北京时间 ${time_hhmm === '00:00' ? '前一天 ' : ''}${wakeTime} 静默启动，${time_hhmm} 开跑。跑完自动退出，正在查看的窗口会保留。` : '请先选择运行时间。'}</p>
-            <p>{!hasStep ? '请先启用至少一个可运行的步骤。' : !enabled ? '请先启用定时运行并保存。停用后如需取消唤醒，请移除 Windows 任务。' : !saved ? '请先保存时间、星期和权限，再更新自动启动。' : draft.schedule.allow_elevated ? '将以当前账户的最高可用权限运行整条链。' : '定时任务使用普通权限。'}</p>
+            <p>{!hasStep ? '请先启用至少一个可运行的步骤。' : !enabled ? '请先启用定时运行。停用后如需取消唤醒，请移除 Windows 任务。' : !saved ? '定时设置保存成功后才能更新自动启动。' : draft.schedule.allow_elevated ? '将以当前账户的最高可用权限运行整条链。' : '定时任务使用普通权限。'}</p>
             <div className="actions">
               <button type="button" disabled={working || pending || !hasStep || !enabled || !saved || !time_hhmm} onClick={() => setConfirm('register')}>
                 <Icon name="shield" />授权并开启或更新自动启动</button>
@@ -203,7 +232,8 @@ export function Settings({ section, config, save, pending, flash }: {
           <Field label="Webhook URL"><input type="url" value={draft.notification.webhook_url}
             onChange={event => notification({ webhook_url: event.target.value })} /></Field>
           <Field label="Webhook 请求头" hint="填写 JSON 对象，值须为字符串。">
-            <textarea className="code-field" rows={3} value={headers} onChange={event => setHeaders(event.target.value)} /></Field>
+            <textarea className="code-field" rows={3} value={draft.notification.webhook_headers}
+              onChange={event => notification({ webhook_headers: event.target.value })} /></Field>
           <Field label="请求体模板" hint="留空使用默认 JSON。变量有 status、summary、duration、succeeded、failed、failed_steps。">
             <textarea className="code-field" rows={3} placeholder={'{"text":"{{summary}}"}'}
               value={draft.notification.webhook_body_template}
@@ -211,17 +241,29 @@ export function Settings({ section, config, save, pending, flash }: {
           <button type="button" className="align-start" disabled={pending || working} onClick={() => void testNotification()}>发送测试通知</button>
         </SettingsCard>
         <SettingsCard title="启动与收尾动作" icon="bolt">
-          <ToggleRow label="开机自启" hint="登录 Windows 后启动到托盘。" value={draft.autostart} change={value => update('autostart', value)} />
+          <ToggleRow label="开机自启" hint="登录 Windows 后启动到托盘。" value={draft.autostart} change={autostart => update({ autostart })} />
           <Field label="整链成功后"><select value={draft.post_action.action}
-            onChange={event => update('post_action', { ...draft.post_action, action: event.target.value as Action })}>
+            onChange={event => update({ post_action: { ...draft.post_action, action: event.target.value as Action } })}>
             {Object.entries(actionLabel).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select></Field>
           <Field label="收尾倒计时（秒）"><input type="number" required min="5" max="3600" value={draft.post_action.countdown_secs || ''}
-            onChange={event => update('post_action', { ...draft.post_action, countdown_secs: event.target.valueAsNumber })} /></Field>
+            onChange={event => update({ post_action: { ...draft.post_action, countdown_secs: event.target.valueAsNumber } }, true)} /></Field>
         </SettingsCard>
       </div>
-      <div className="settings-footer"><button className="primary" disabled={pending || working}>{pending ? '保存中…' : '保存设置'}</button></div>
-    </form>
+    </div>
+    {!blocked && unsaved && <div className="toast error settings-error" role="alert">
+      <Icon name="failure" /><span>有修改未保存 · {status.message}</span>
+      {status.phase === 'failed' && <button onClick={saver.retry}>重试</button>}
+    </div>}
+    {blocked && <Dialog title="有修改未保存" close={() => setBlocked(null)}>
+      <div className="dialog-content">
+        <p>{blocked.message}</p>
+        <div className="dialog-actions">
+          <button className="primary" onClick={() => setBlocked(null)}>继续修改</button>
+          <button className="danger" onClick={blocked.proceed}>放弃未保存的修改并离开</button>
+        </div>
+      </div>
+    </Dialog>}
     {confirm && <Dialog title={confirm === 'register' ? '授权并开启或更新自动启动' : '移除唤醒任务'} close={() => setConfirm(null)}>
       <div className="dialog-content">
         <p>{confirm === 'register' ? `按所选运行日提前一分钟启动（北京时间 ${wakeTime}），${time_hhmm} 开跑。将以${draft.schedule.allow_elevated ? '最高可用权限运行整条链' : '普通权限运行'}。请在 Windows 弹窗中确认授权。`

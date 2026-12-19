@@ -415,7 +415,9 @@ body.is-reordering-pipeline, body.is-reordering-pipeline * { cursor: grabbing; u
 .wake-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .wake-block p, .wake-block code { color: var(--muted); font-size: 12px; }
 .wake-block button { min-height: 30px; font-size: 12px; }
-.settings-footer { display: flex; justify-content: flex-end; }
+.settings-save-status { margin-left: auto; color: var(--muted); font-size: 12px; }
+.settings-error { top: 16px; bottom: auto; pointer-events: none; }
+.settings-error button { pointer-events: auto; }
 
 .logs-panel { padding: 12px; }
 .log-tools { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }
