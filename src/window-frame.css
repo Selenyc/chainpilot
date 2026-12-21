@@ -1,0 +1,83 @@
+.page-viewport { display: contents; }
+
+/* The title area is transparent. Both columns continue to the window edge. */
+:root.desktop {
+  --caption-height: 32px;
+  --header-inset: 12px;
+  overflow: hidden;
+}
+.desktop .app-shell { height: 100dvh; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.desktop .sidebar { padding-top: calc(var(--caption-height) + var(--header-inset)); }
+.desktop .brand, .window-frame { user-select: none; cursor: default; }
+/* WebView2 passes non-client drag areas through to Windows, including the
+   right-click system menu. Tauri's drag attribute covers older runtimes. */
+.desktop:not(:has(dialog:modal)) .brand, .window-frame {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.window-frame button { -webkit-app-region: no-drag; app-region: no-drag; }
+.desktop .page-viewport {
+  display: block;
+  min-height: 0;
+  margin-top: var(--caption-height);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+.desktop main { padding-top: var(--header-inset); }
+.desktop .page-logs { height: calc(100dvh - var(--caption-height)); }
+.window-frame {
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--caption-height);
+  display: flex;
+  justify-content: flex-end;
+  z-index: 30;
+}
+.window-frame button {
+  width: 46px;
+  min-height: 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+  padding: 0;
+}
+.window-frame button:hover { color: var(--ink); background: var(--surface-hover); }
+.window-frame button:active:not(:disabled) { background: var(--accent-fill); }
+.window-frame .window-close:hover { background: #c42b38; color: white; }
+.window-frame .window-close:active:not(:disabled) { background: #a51d2b; }
+.window-frame button:focus-visible { outline-offset: -3px; }
+
+/* Keep the draggable area and controls usable over every native modal. */
+.desktop dialog:modal { top: var(--caption-height); max-height: calc(100dvh - var(--caption-height) - 28px); }
+.desktop dialog .window-frame button:not(:hover) { color: var(--ink); }
+.desktop dialog.drawer:modal { height: calc(100dvh - var(--caption-height)); max-height: none; animation: none; }
+.desktop dialog.drawer[open] > .dialog-surface { animation: drawer-in .18s ease-out; }
+.desktop dialog.lightbox:modal { height: calc(100dvh - var(--caption-height) - 40px); }
+.desktop:has(dialog:modal) .page-viewport {
+  overflow: hidden;
+}
+@media (max-width: 1020px), (max-height: 685px) {
+  :root.desktop { --header-inset: 9px; }
+  .desktop .sidebar { gap: 13px; }
+}
+@media (max-height: 685px) {
+  .desktop .step-form { gap: 10px; padding-block: 12px; }
+  .desktop .step-form fieldset { row-gap: 8px; }
+}
+@media (max-width: 720px) {
+  .desktop .page-logs { height: auto; }
+}
+@media (max-width: 585px) {
+  .desktop .sidebar { flex: none; padding-top: calc(var(--caption-height) + 5px); }
+  .desktop .page-viewport { margin-top: 0; flex: 1; }
+  .desktop main { padding-top: 14px; }
+}
+@media (forced-colors: active) {
+  .window-frame button:hover { background-color: Highlight; color: HighlightText; }
+}

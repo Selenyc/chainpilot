@@ -38,7 +38,7 @@ if ($AllowElevatedWake) {
     Write-Warning '最高可用权限会应用到整条任务链及其脚本、前后置命令和清理操作。请仅使用可信目录与配置。'
 }
 if ($AppOnly -and ($Mode -ne 'Apply' -or $InstallTools -or $Append -or $Ready.Count -or $Time -or $EnableWake)) {
-    throw '-AppOnly 只能在 Apply 时单独安装或升级链航，不能同时改任务或下载助手'
+    throw '-AppOnly 只能在 Apply 时单独安装或升级ChainPilot，不能同时改任务或下载助手'
 }
 if ($Isolated -and (!$env:CHAINPILOT_CONFIG_DIR -or !$PSBoundParameters.ContainsKey('InstallDir') -or
     $InstallDependencies -or $EnableWake -or $Mode -in 'Wake','RemoveWake')) { throw '隔离测试需要独立的配置目录和安装目录，不能修改依赖或 Windows 计划任务' }
@@ -68,7 +68,7 @@ try {
     $previousVersion=if ($hasApp) {[Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion} else {$null}
     $correct=$hasApp -and $previousVersion -eq $releaseVersion
     if ($Mode -eq 'Apply' -and $hasApp -and !$correct -and !$Upgrade) {throw '安装位置有其他版本。请确认升级后使用 -Upgrade，原文件会备份'}
-    if ($Mode -notin 'Plan','Apply' -and !$correct) {throw "未在指定目录找到链航 $releaseVersion，请先使用 Plan 或 Apply"}
+    if ($Mode -notin 'Plan','Apply' -and !$correct) {throw "未在指定目录找到ChainPilot $releaseVersion，请先使用 Plan 或 Apply"}
     if (!$correct -or $Upgrade) {
         $source = $PSScriptRoot
         $bundled=Join-Path $source 'chainpilot.exe'
@@ -91,7 +91,7 @@ try {
     if ($Mode -eq 'Doctor') { $request.check_status=$true }
     $report=Invoke-SetupRequest $exe $request $work
     if ($report.version -ne $releaseVersion -or !$report.schedule.PSObject.Properties['allow_elevated']) {
-        throw '链航部署接口版本不匹配，请使用含管理员唤醒功能的新版便携包并加 -Upgrade 升级'
+        throw 'ChainPilot部署接口版本不匹配，请使用含管理员唤醒功能的新版便携包并加 -Upgrade 升级'
     }
     if ($InstallTools -or $Mode -in 'CheckUpdates','Update') {
         foreach ($item in $report.items) {
@@ -198,7 +198,7 @@ try {
         $result | ConvertTo-Json -Depth 16
     } else {
         $labels=@{missing_game='未发现游戏';missing_tool='缺少助手';choose_game='选择游戏目录';choose_tool='选择助手目录';skipped='跳过';existing='保留手工步骤';available='可添加';pending='待确认';enabled='已启用';broken='需修复'}
-        if ($correct) {Write-Host "链航 $releaseVersion · $InstallDir"} else {Write-Host "仅预检，目标目录尚未安装 $releaseVersion"}
+        if ($correct) {Write-Host "ChainPilot $releaseVersion · $InstallDir"} else {Write-Host "仅预检，目标目录尚未安装 $releaseVersion"}
         if ($report.manual_chain) {Write-Host '检测到手工步骤。默认不追加新任务。'}
         $report.items | Where-Object selected | ForEach-Object {
             [pscustomobject]@{游戏=$_.name;助手=$_.tool;状态=if ($_.interactive_only -and $_.state -eq 'pending') {'仅现场试跑'} else {$labels[$_.state]};路径=($_.tools -join ' | ')}

@@ -433,7 +433,7 @@ impl Engine {
         let mut state = self.state.lock().unwrap();
         check(&state)?;
         write_json(&dir.join("config.json"), &next)
-            .map_err(|_| "Windows 已登记，但链航设置未保存。请重试。")?;
+            .map_err(|_| "Windows 已登记，但ChainPilot设置未保存。请重试。")?;
         state.config = next;
         state.pending_schedule = None;
         drop(state);
@@ -1748,6 +1748,29 @@ mod tests {
             &snapshot.config,
         );
         assert_eq!(hints.iter().map(|d| d.step).collect::<Vec<_>>(), [1, 3]);
+    }
+
+    #[test]
+    fn one_dragon_timeout_with_zero_exit_is_a_warning() {
+        let (_dir, engine) = engine();
+        let mut zzz = step("zzz", "");
+        zzz.command = powershell();
+        zzz.args = [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Write-Output '指令[ 一条龙 ] 执行失败 返回状态 执行超时'; exit 0",
+        ].map(str::to_owned).into();
+        engine.state.lock().unwrap().config.steps = vec![zzz];
+        engine.start(Trigger::Manual, None).unwrap();
+        wait(&engine, || !engine.busy());
+        let run = &engine.snapshot().history[0];
+        assert_eq!(run.status, Status::Warning);
+        assert_eq!(run.succeeded, 0);
+        let result = &run.steps[0];
+        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.status, Status::Warning);
+        assert!(result.error.as_deref().unwrap().contains("执行超时"));
     }
 
     #[test]

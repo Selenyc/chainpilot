@@ -66,7 +66,7 @@ pub fn session_lock(dir: &Path) -> Result<File> {
 }
 
 pub fn run_lock(dir: &Path) -> Result<File> {
-    file_lock(dir, "run.lock", 0).map_err(|_| "另一个链航实例正在运行或配置目录不可写".into())
+    file_lock(dir, "run.lock", 0).map_err(|_| "另一个ChainPilot实例正在运行或配置目录不可写".into())
 }
 
 fn file_lock(dir: &Path, name: &str, share: u32) -> Result<File> {
@@ -76,7 +76,7 @@ fn file_lock(dir: &Path, name: &str, share: u32) -> Result<File> {
         .truncate(false)
         .share_mode(share)
         .open(dir.join(name))
-        .map_err(|_| "配置目录被占用或不可写，请先从托盘退出链航".into())
+        .map_err(|_| "配置目录被占用或不可写，请先从托盘退出ChainPilot".into())
 }
 
 fn hash(data: &[u8]) -> String {

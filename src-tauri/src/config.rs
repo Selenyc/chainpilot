@@ -174,16 +174,32 @@ impl Default for EnvironmentGuardConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowMaterial {
+    #[default]
+    Mica,
+    Acrylic,
+    Transparent,
+    // An unknown appearance from another build must not invalidate the task list.
+    #[serde(other)]
+    Solid,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub theme: String,
+    pub material: WindowMaterial,
+    pub transparency: u8,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "system".into(),
+            material: WindowMaterial::Mica,
+            transparency: 20,
         }
     }
 }
@@ -353,6 +369,8 @@ mod tests {
         assert!(crate::scheduling_allowed(true, &config));
         assert!(!crate::scheduling_allowed(false, &config));
         assert_eq!(config.ui.theme, "system");
+        assert_eq!(config.ui.material, WindowMaterial::Mica);
+        assert_eq!(config.ui.transparency, 20);
         let env = &config.environment;
         assert!(
             !env.mute_during_run

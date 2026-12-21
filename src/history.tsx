@@ -1,32 +1,33 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { call } from './api.ts'
 import type { Inspect } from './dashboard.tsx'
 import { duration, indexMatrix, statusLabel, triggerLabel } from './model.ts'
 import type { MatrixCell, MatrixHistory, RunRecord, RunStatus } from './model.ts'
-import { accentStyle, Badge, dateTime, Dialog, Empty, errorText, Icon, StepAvatar, statusIcons } from './ui.tsx'
+import { accentStyle, Badge, dateTime, Dialog, Empty, errorText, Icon, IconButton, StepAvatar, statusIcons } from './ui.tsx'
 
 const ranges = [7, 14, 30]
 const dayFormatter = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', timeZone: 'UTC' })
 const phaseLabels: Record<string, string> = { pre: '前置', main: '主命令', post: '后置' }
 const legend: (RunStatus | 'waiting')[] = ['succeeded', 'warning', 'failed', 'timed_out', 'aborted', 'waiting']
 
-export function History({ today, revision, records, inspect, openRun }: {
+export function History({ days, setDays, today, revision, records, inspect, openRun }: {
+  days: number; setDays: (days: number) => void
   today: string; revision: string; records: RunRecord[]; inspect: Inspect; openRun: (id: string) => void
 }) {
-  const [days, setDays] = useState(14)
   const [reload, setReload] = useState(0)
-  const [response, setResponse] = useState<{ key: string; data?: MatrixHistory; error?: string }>()
+  const [response, setResponse] = useState<{ key: string; days: number; data?: MatrixHistory; error?: string }>()
   const key = JSON.stringify([days, reload, today, revision])
   const loading = response?.key !== key
   useEffect(() => {
     let active = true
     void call('get_matrix_history', { days }).then(
-      data => { if (active) setResponse({ key, data }) },
-      error => { if (active) setResponse({ key, error: errorText(error) }) },
+      data => { if (active) setResponse({ key, days, data }) },
+      error => { if (active) setResponse(old => ({ key, days, error: errorText(error), data: old?.days === days ? old.data : undefined })) },
     )
     return () => { active = false }
   }, [days, key])
-  const data = loading ? undefined : response.data
+  const data = response?.days === days ? response.data : undefined
   const index = useMemo(() => indexMatrix(data?.cells ?? []), [data])
   const dates = data?.dates.map(value => {
     const date = new Date(`${value}T00:00:00Z`)
@@ -34,9 +35,18 @@ export function History({ today, revision, records, inspect, openRun }: {
   }) ?? []
   const matrixToday = data?.dates.at(-1) ?? today
   const [scroll, setScroll] = useState<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (data && scroll) scroll.scrollLeft = scroll.scrollWidth
-  }, [data, scroll])
+  const [stepWidth, setStepWidth] = useState(180)
+  const [expanded, setExpanded] = useState<string | null>(null)
+  const [dense, setDense] = useState(true)
+  const compact = days === 30 && dense
+  const atEnd = useRef(true)
+  useLayoutEffect(() => { atEnd.current = true }, [days, compact])
+  useLayoutEffect(() => {
+    if (data && scroll && atEnd.current) scroll.scrollLeft = scroll.scrollWidth
+  }, [data, scroll, compact])
+  useLayoutEffect(() => {
+    if (scroll && atEnd.current) scroll.scrollLeft = scroll.scrollWidth
+  }, [scroll, stepWidth])
 
   return <>
     <section className="panel matrix-panel" aria-label="历史状态矩阵" aria-busy={loading}>
@@ -46,25 +56,45 @@ export function History({ today, revision, records, inspect, openRun }: {
             {ranges.map(range => <button key={range} aria-pressed={days === range} onClick={() => setDays(range)}>{range} 天</button>)}
           </div>
           <button onClick={() => setReload(value => value + 1)} disabled={loading}><Icon name="refresh" />刷新</button>
+          {days === 30 && <button className="matrix-density" aria-pressed={dense}
+            onClick={() => setDense(value => !value)} title="收窄日期列，查看更多天数">紧凑显示</button>}
         </div>
         <div className="legend">{legend.map(status => <span key={status}>
-          <i aria-hidden="true" className={`tone-${status}`} />{status === 'waiting' ? '未跑' : statusLabel[status]}
+          <i aria-hidden="true" className={`tone-${status}`}><Icon name={statusIcons[status]} size={14}/></i>{status === 'waiting' ? '未跑' : statusLabel[status]}
         </span>)}</div>
       </header>
-      {loading ? <p className="inline-state" role="status">正在读取历史记录…</p>
-        : response.error ? <p className="inline-state error-text" role="alert">{response.error}</p>
-        : !data?.steps.length ? <p className="inline-state">添加步骤或完成一次运行后，这里会显示每日状态。</p>
-        : <div className="matrix-scroll" ref={setScroll} tabIndex={0} aria-label="可横向滚动的日期表格">
-          <table className="matrix-table">
-            <thead><tr><th scope="col">任务步骤</th>{dates.map(({ value, day, weekend }) =>
-              <th scope="col" className={value === matrixToday ? 'matrix-today' : weekend ? 'matrix-weekend' : ''} key={value}>
-                <time dateTime={value}>{value.slice(5)}</time><small>{value === matrixToday ? '今天' : day}</small>
+      {loading && <p className="inline-state" role="status">{data ? '正在刷新，仍显示上次结果…' : '正在读取历史记录…'}</p>}
+      {!loading && response.error && <p className="inline-state error-text" role="alert">{data && '刷新失败，仍显示上次结果。'}{response.error}</p>}
+      {!data ? null : !data.steps.length ? <p className="inline-state">添加步骤或完成一次运行后，这里会显示每日状态。</p>
+        : <div className="matrix-scroll" ref={setScroll} role="region" tabIndex={0} aria-label="每日运行状态"
+          style={{ '--step-width': stepWidth + 'px', '--days': dates.length } as CSSProperties}
+          onScroll={event => {
+            const el = event.currentTarget
+            atEnd.current = el.scrollWidth - el.scrollLeft - el.clientWidth < 2
+          }}>
+          <table className={'matrix-table' + (compact ? ' compact' : '')}>
+            <thead><tr><th scope="col">
+              <div className="matrix-column">
+                <div>任务步骤{compact && <small>{dates[0]?.value.slice(5)} 至 {matrixToday.slice(5)}</small>}</div>
+                <label>列宽<input type="range" aria-label="步骤列宽" min="156" max="396" step="4" value={stepWidth}
+                  title={`步骤列宽 ${stepWidth} 像素`} aria-valuetext={`${stepWidth} 像素`}
+                  onChange={event => setStepWidth(event.target.valueAsNumber)} /></label>
+              </div>
+            </th>{dates.map(({ value, day, weekend }) =>
+              <th scope="col" className={value === matrixToday ? 'matrix-today' : weekend ? 'matrix-weekend' : ''}
+                title={value + ' ' + day} aria-label={value + ' ' + (value === matrixToday ? '今天' : day)} key={value}>
+                <time dateTime={value}>{value.slice(compact ? 8 : 5)}</time>
+                <small>{compact ? (value === matrixToday ? '今' : day.slice(-1)) : value === matrixToday ? '今天' : day}</small>
               </th>)}</tr></thead>
             <tbody>{data.steps.map(step => <tr key={step.id}>
-              <th scope="row" style={accentStyle(step.accent_color)}><div className="matrix-step">
-                <StepAvatar icon={step.icon} avatarPath={step.avatar_path} /><i className="step-dot" /><div><strong title={step.name}>{step.name}</strong>
-                  <small>{step.group || '历史步骤'}</small></div>
-              </div></th>
+              <th scope="row" style={accentStyle(step.accent_color)}>
+                <button className="matrix-step" aria-expanded={expanded === step.id}
+                  title={step.name + '\n' + (step.group || '历史步骤')} onClick={() => setExpanded(expanded === step.id ? null : step.id)}>
+                  <StepAvatar icon={step.icon} avatarPath={step.avatar_path} />
+                  <span className="matrix-name"><strong>{step.name}</strong><small>{step.group || '历史步骤'}</small></span>
+                  <Icon name="chevron" size={13} />
+                </button>
+              </th>
               {dates.map(({ value, weekend }) => {
                 const cell = index.get(step.id)?.get(value)
                 const tone = cell?.status ?? 'waiting'
@@ -152,7 +182,7 @@ export function EvidenceDrawer({ cell, name, close }: { cell: MatrixCell; name: 
         <div className="evidence-log-head"><div><h3>日志</h3>{hasLog && <small>最近 500 行</small>}</div>
           {hasLog && <button disabled={opening} onClick={() => void reveal()}><Icon name="folderOpen" />在资源管理器中显示</button>}</div>
         {openError && <p className="error-text" role="alert">{openError}</p>}
-        {log.content !== undefined ? <pre className="artifact-log" tabIndex={0}>{log.content
+        {log.content !== undefined ? <pre className="artifact-log" tabIndex={0} role="region" aria-label="运行日志">{log.content
           ? log.content.split('\n').map((line, index) => {
             const level = /^[^ ]+ \[(\w+)\]/.exec(line)?.[1] ?? ''
             return <span className={`log-${level}`} key={index}>{line}{'\n'}</span>
@@ -161,8 +191,61 @@ export function EvidenceDrawer({ cell, name, close }: { cell: MatrixCell; name: 
             ? `日志读取失败 · ${log.error}` : hasLog ? '正在读取日志…' : '这次运行没有留存日志。'}</p>}
       </section>
     </div>
-    {full && image.content && <Dialog wide title={`${name} · 失败截图`} close={() => setFull(false)}>
-      <div className="original-screenshot" tabIndex={0}><img src={image.content} alt={`${name}的原始失败截图`} /></div>
-    </Dialog>}
+    {full && image.content && <ScreenshotViewer src={image.content} name={name} close={() => setFull(false)} />}
+  </Dialog>
+}
+
+function ScreenshotViewer({ src, name, close }: { src: string; name: string; close: () => void }) {
+  const viewport = useRef<HTMLDivElement>(null)
+  const image = useRef<HTMLImageElement>(null)
+  const [{ fit, width }, setSize] = useState({ fit: 1, width: 0 })
+  const [zoom, setZoom] = useState<number | null>(null)
+  const scale = zoom ?? fit
+  const center = useRef({ x: 0.5, y: 0.5 })
+
+  useLayoutEffect(() => {
+    const box = viewport.current!
+    const img = image.current!
+    function measure() {
+      if (!img.naturalWidth || !box.offsetWidth) return
+      const fit = Math.min(1, box.offsetWidth / img.naturalWidth, box.offsetHeight / img.naturalHeight)
+      setSize({ fit, width: img.naturalWidth })
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(box)
+    img.addEventListener('load', measure)
+    return () => { observer.disconnect(); img.removeEventListener('load', measure) }
+  }, [])
+
+  function changeZoom(next: number | null) {
+    if (!width) return
+    const box = viewport.current!
+    const img = image.current!
+    // Keep the point being inspected in view, even after scrolling a large screenshot.
+    center.current = {
+      x: (box.scrollLeft + box.clientWidth / 2 - img.offsetLeft) / img.offsetWidth,
+      y: (box.scrollTop + box.clientHeight / 2 - img.offsetTop) / img.offsetHeight,
+    }
+    setZoom(next)
+  }
+  useLayoutEffect(() => {
+    const box = viewport.current!
+    const img = image.current!
+    box.scrollLeft = img.offsetLeft + img.offsetWidth * center.current.x - box.clientWidth / 2
+    box.scrollTop = img.offsetTop + img.offsetHeight * center.current.y - box.clientHeight / 2
+  }, [zoom])
+
+  return <Dialog wide title={`${name} · 失败截图`} close={close}>
+    <div className="original-screenshot" ref={viewport} tabIndex={0} role="region" aria-label="截图查看区" data-focus-fallback>
+      <img ref={image} src={src} alt={`${name}的原始失败截图`} draggable={false}
+        style={zoom === null ? undefined : { width: width * zoom, maxWidth: 'none', maxHeight: 'none' }} />
+    </div>
+    <div className="screenshot-tools" role="group" aria-label="截图缩放">
+      <IconButton label="缩小截图" icon="minus" disabled={scale <= 0.05} onClick={() => changeZoom(Math.max(0.05, scale / 1.25))} />
+      <output>{Math.round(scale * 100)}%</output>
+      <IconButton label="放大截图" icon="plus" disabled={scale >= 4} onClick={() => changeZoom(Math.min(4, scale * 1.25))} />
+      <button aria-pressed={zoom === null} onClick={() => changeZoom(null)}><Icon name="expand" size={15} />适应窗口</button>
+      <button aria-pressed={zoom === 1} onClick={() => changeZoom(1)}>原始大小</button>
+    </div>
   </Dialog>
 }

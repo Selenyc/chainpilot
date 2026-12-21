@@ -584,7 +584,7 @@ pub fn run_once(parameters: &str, mut observe: impl FnMut()) -> Result<()> {
                 return match code {
                     0 => Ok(()),
                     2 => Err(
-                        "Windows 使用了其他账户或设置已经改变。请用当前管理员账户重新打开链航。"
+                        "Windows 使用了其他账户或设置已经改变。请用当前管理员账户重新打开ChainPilot。"
                             .into(),
                     ),
                     3 => Err("本次任务没有启动。另一项任务可能正在运行，请稍后再试。".into()),
@@ -1102,7 +1102,7 @@ mod tests {
     #[test]
     fn wake_task_xml_escapes_paths_and_uses_windows_weekday_mask() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
-        let exe = Path::new(r"C:\Games & Tools'\链航\chainpilot.exe");
+        let exe = Path::new(r"C:\Games & Tools'\ChainPilot\chainpilot.exe");
         let xml = wake_task_xml("05:30", &[1, 3, 7, 3], date, exe, "S-1-5-21-1000", false).unwrap();
         assert_eq!(weekday_mask(&[1, 3, 7, 3]).unwrap(), 0b0001011);
         assert_eq!(weekday_mask(&[1, 2, 3, 4, 5, 6, 7]).unwrap(), 0b1111111);
@@ -1110,9 +1110,9 @@ mod tests {
         assert!(xml.contains("<StartWhenAvailable>false</StartWhenAvailable>"));
         assert!(xml.contains("<StartBoundary>2026-12-10T05:29:00+08:00</StartBoundary>"));
         assert!(xml.contains("<DaysOfWeek><Sunday/><Monday/><Wednesday/></DaysOfWeek>"));
-        assert!(xml.contains(r"<Command>C:\Games &amp; Tools&apos;\链航\chainpilot.exe</Command>"));
+        assert!(xml.contains(r"<Command>C:\Games &amp; Tools&apos;\ChainPilot\chainpilot.exe</Command>"));
         assert!(
-            xml.contains(r"<WorkingDirectory>C:\Games &amp; Tools&apos;\链航</WorkingDirectory>")
+            xml.contains(r"<WorkingDirectory>C:\Games &amp; Tools&apos;\ChainPilot</WorkingDirectory>")
         );
         assert!(xml.contains("<Arguments>--auto-wake</Arguments>"));
         assert!(xml.contains("<LogonType>InteractiveToken</LogonType>"));

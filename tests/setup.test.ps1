@@ -36,7 +36,7 @@ try {
     $module=Get-Module Deployment
     & $module { param($File,$Folder) Expand-VerifiedArchive $File $Folder } $archive $bundle
     $installScript=Join-Path $bundle 'setup.ps1'
-    $app=Join-Path $work '链航 & App'
+    $app=Join-Path $work 'ChainPilot & App'
     $exe=Join-Path $bundle 'chainpilot.exe'
     Assert-SetupTest ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -eq $version) '程序版本不匹配'
     foreach ($file in 'AGENTS.md','setup.ps1','setup\Deployment.psm1','setup\catalog.json','README.zh-CN.md','config.example.json') {

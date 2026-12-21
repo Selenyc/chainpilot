@@ -2,6 +2,7 @@ export type Action = 'none' | 'lock' | 'display_off' | 'sleep' | 'shutdown'
 export type Trigger = 'manual' | 'schedule' | 'single' | 'resume' | 'unfinished'
 export type RunStatus = 'succeeded' | 'warning' | 'failed' | 'timed_out' | 'aborted'
 export type Theme = 'system' | 'light' | 'dark'
+export type WindowMaterial = 'mica' | 'acrylic' | 'transparent' | 'solid'
 export type StepStatus = RunStatus | 'running' | 'waiting' | 'disabled'
 
 export interface Step {
@@ -40,7 +41,7 @@ export interface Config {
   post_action: { action: Action; countdown_secs: number }
   notification: NotificationConfig
   autostart: boolean
-  ui: { theme: Theme }
+  ui: { theme: Theme; material?: WindowMaterial; transparency?: number }
   environment: {
     mute_during_run: boolean
     capture_on_failure: boolean

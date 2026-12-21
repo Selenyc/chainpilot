@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import { desktop, FrameTarget } from './window-frame.tsx'
+import { cloneElement, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { call } from './api.ts'
 import { resolveStepIcon, stepIconPaths } from './step-icons.ts'
 import { stepColors, stepStatusLabel } from './model.ts'
@@ -7,13 +8,19 @@ import type { StepStatus } from './model.ts'
 
 const paths = {
   ...stepIconPaths,
-  brand: 'M3 13l6-7h5l-6 7H3Zm7 5 6-7h5l-6 7h-5ZM9 15l6-6',
-  today: 'M4 10 12 4l8 6v10H4zM9 20v-6h6v6',
+  right: 'm9 5 7 7-7 7',
+  warning: 'M12 8v5m0 3h.01M10.3 4.3a2 2 0 0 1 3.4 0l8 14a1.8 1.8 0 0 1-1.6 2.7H3.9a1.8 1.8 0 0 1-1.6-2.7z',
+  circleCheck: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+  circleX: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM9 9l6 6m0-6-6 6',
+  pause: 'M9 5v14M15 5v14',
+  arrow: 'M4 12h16m-6-6 6 6-6 6',
+  today: 'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM7 2v4m10-4v4M3 9h18m-13 6 3 3 5-6',
   matrix: 'M4 5h16v14H4zM4 10h16M9 5v14m6-14v14',
-  chain: 'M6 5h5v5H6zm7 9h5v5h-5zM11 7.5h5v6.5M8.5 10v6.5H13',
+  chain: 'M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM9 6h8a3 3 0 0 1 0 6H7a3 3 0 0 0 0 6h8',
   settings: 'M10 3h4l.7 2.8 2 .9 2.6-1 2 3.4-2 1.9v2l2 1.9-2 3.4-2.6-1-2 .9L14 21h-4l-.7-2.8-2-.9-2.6 1-2-3.4 2-1.9v-2l-2-1.9 2-3.4 2.6 1 2-.9zM15 12a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z',
   sun: 'M16 12a4 4 0 1 0-8 0 4 4 0 0 0 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19m0-14-1.5 1.5m-11 11L5 19',
   moon: 'M20 15.4A8.6 8.6 0 0 1 8.6 4a8.6 8.6 0 1 0 11.4 11.4Z',
+  layers: 'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   folder: 'M3 7V5h7l2 2h9v12H3V7Zm0 3h18',
   folderOpen: 'M3 19V5h6l2 2h9v3M3 19l4-9h15l-4 9z',
   calendar: 'M4 6h16v14H4zM8 4v4m8-4v4M4 11h16m-12 4h2m4 0h2',
@@ -44,7 +51,7 @@ const paths = {
 export type IconName = keyof typeof paths
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" width={size} height={size} fill="none"
-    stroke="currentColor" strokeWidth={name === 'grip' ? 3 : 1.65} strokeLinecap="round" strokeLinejoin="round">
+    stroke="currentColor" strokeWidth={name === 'grip' ? 3.2 : 1.75} strokeLinecap="round" strokeLinejoin="round">
     <path d={paths[name]} />
   </svg>
 }
@@ -76,7 +83,7 @@ export function StepAvatar({ icon, avatarPath }: { icon?: string | null; avatarP
 }
 
 export const statusIcons: Record<StepStatus, IconName> = {
-  succeeded: 'check', warning: 'failure', failed: 'close', timed_out: 'clock', aborted: 'stop',
+  succeeded: 'check', warning: 'warning', failed: 'close', timed_out: 'clock', aborted: 'stop',
   running: 'play', waiting: 'minus', disabled: 'minus',
 }
 
@@ -87,7 +94,7 @@ export function Badge({ status }: { status: StepStatus }) {
 export function IconButton({ icon, label, onClick, disabled, pressed }: {
   icon: IconName; label: string; onClick: () => void; disabled?: boolean; pressed?: boolean
 }) {
-  return <button type="button" className="icon-button" title={label} aria-label={label} aria-pressed={pressed}
+  return <button type="button" className="icon-button" data-icon={icon} title={label} aria-label={label} aria-pressed={pressed}
     disabled={disabled} onClick={onClick}><Icon name={icon} /></button>
 }
 
@@ -98,25 +105,93 @@ export function Switch({ label, checked, set, disabled }: {
     disabled={disabled} onClick={() => set(!checked)}><span /></button>
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return <label className="field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>
+export function Field({ label, hint, error, children }: {
+  label: string; hint?: string; error?: string
+  children: ReactElement<{ required?: boolean; 'aria-invalid'?: boolean; 'aria-labelledby'?: string; 'aria-describedby'?: string }>
+}) {
+  const id = useId()
+  const message = error || hint
+  return <label className="field">
+    <span><span id={id}>{label}</span>{children.props.required && <small className="required-mark" aria-hidden="true">必填</small>}</span>
+    {cloneElement(children, {
+      'aria-labelledby': id, 'aria-describedby': message ? id + '-hint' : undefined, 'aria-invalid': error ? true : undefined,
+    })}
+    {message && <small id={id + '-hint'} className={error ? 'error-text' : undefined} role={error ? 'alert' : undefined}>{message}</small>}
+  </label>
+}
+
+// Keep native tab order inside the dialog. At the ends WebView2 can move focus
+// out of the document, so wrap through the dialog itself only when it scrolls.
+function wrapDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
+  if (event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+  const dialog = event.currentTarget
+  const active = document.activeElement
+  if (active?.closest('dialog') !== dialog) return
+
+  const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+    'button, input, select, textarea, summary, a[href], [tabindex]',
+  ))
+  const available = (el: HTMLElement) => el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') &&
+    el.closest('dialog') === dialog && el.checkVisibility({ visibilityProperty: true })
+  const first = controls.find(available) ?? dialog
+  const last = controls.reverse().find(available) ?? dialog
+  if (active !== dialog && active !== (event.shiftKey ? first : last)) return
+
+  event.preventDefault()
+  const scrollable = dialog.scrollHeight > dialog.clientHeight && getComputedStyle(dialog).overflowY === 'auto'
+  if (active !== dialog && scrollable) dialog.focus({ preventScroll: true })
+  else (event.shiftKey ? last : first).focus()
 }
 
 export function Dialog({ title, close, children, drawer = false, wide = false }: {
   title: string; close: () => void; children: ReactNode; drawer?: boolean; wide?: boolean
 }) {
   const element = useRef<HTMLDialogElement>(null)
+  const setFrameTarget = useContext(FrameTarget)
   const titleId = useId()
-  useEffect(() => {
+  // Close before unmount so the browser can restore focus to the invoking control.
+  useLayoutEffect(() => {
     const dialog = element.current
-    dialog?.showModal()
-    return () => dialog?.close()
-  }, [])
+    if (!dialog) return
+    // Measure before :modal hides the page scrollbar. A nested dialog must
+    // keep the original gutter until the last modal closes.
+    const root = document.documentElement
+    if (!root.querySelector('dialog:modal')) {
+      root.style.setProperty('--dialog-gutter', `${window.innerWidth - root.clientWidth}px`)
+    }
+    dialog.showModal()
+    if (desktop) setFrameTarget(dialog)
+    dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
+    return () => {
+      // Discard can unmount the prompt and drawer together. Close inside out
+      // so native focus restoration reaches the original opener.
+      for (const child of Array.from(dialog.querySelectorAll<HTMLDialogElement>('dialog:modal')).reverse()) child.close()
+      dialog.close()
+      if (desktop) setFrameTarget(Array.from(root.querySelectorAll<HTMLDialogElement>('dialog:modal')).at(-1) ?? null)
+      if (!root.querySelector('dialog:modal')) root.style.removeProperty('--dialog-gutter')
+    }
+  }, [setFrameTarget])
+  // A pending save or a zoom limit can disable the currently focused control.
+  useLayoutEffect(() => {
+    const dialog = element.current
+    const active = document.activeElement
+    if (active !== document.body && !active?.matches(':disabled, [inert] *')) return
+    if (dialog?.open && !dialog.querySelector('dialog:modal')) {
+      const fallback = dialog.querySelector<HTMLElement>('[data-focus-fallback]') ??
+        dialog.querySelector<HTMLButtonElement>('.dialog-head button')
+      fallback?.focus({ preventScroll: true })
+    }
+  })
   return <dialog ref={element} className={drawer ? 'drawer' : wide ? 'lightbox' : 'modal'}
+    onKeyDown={wrapDialogFocus}
     aria-labelledby={titleId} onCancel={event => { event.preventDefault(); event.stopPropagation(); close() }}
     onClick={event => { if (event.target === event.currentTarget) close() }}>
     <div className="dialog-surface">
-      <header className="dialog-head"><h2 id={titleId}>{title}</h2><IconButton icon="close" label="关闭" onClick={close} /></header>
+      <header className="dialog-head">
+        <h2 id={titleId}>{title}</h2>
+        {!wide && <span className="dialog-scroll-hint">Page Up / Page Down 滚动</span>}
+        <IconButton icon="close" label="关闭" onClick={close} />
+      </header>
       {children}
     </div>
   </dialog>

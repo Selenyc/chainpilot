@@ -9,6 +9,7 @@ mod onboarding;
 mod scheduler;
 mod setup;
 mod system_ops;
+mod window_material;
 
 use config::{Config, NotificationConfig, Paths, Result};
 use engine::{Engine, Event, Snapshot, Trigger};
@@ -42,7 +43,7 @@ fn visible_error(app: &AppHandle, message: String) {
 fn send_desktop(app: &AppHandle, message: &str, generation: &Arc<AtomicU64>) -> Result<()> {
     let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
     let hwnd = window.hwnd().map_err(|err| err.to_string())?.0 as usize;
-    system_ops::desktop_alert(hwnd, "ChainPilot · 链航", message)?;
+    system_ops::desktop_alert(hwnd, "ChainPilot", message)?;
     let ticket = generation.fetch_add(1, Ordering::AcqRel) + 1;
     let generation = generation.clone();
     let app = app.clone();
@@ -551,7 +552,7 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&run, &abort, &window, &quit])?;
             let mut tray = TrayIconBuilder::with_id("main")
                 .menu(&menu)
-                .tooltip("ChainPilot · 链航")
+                .tooltip("ChainPilot")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
                     let engine = app.state::<Arc<Engine>>();
@@ -656,6 +657,7 @@ pub fn run() {
             get_state,
             save_config,
             set_window_theme,
+            window_material::set_window_material,
             read_step_avatar,
             pick_step_avatar,
             extract_exe_icon,

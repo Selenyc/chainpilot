@@ -1,4 +1,4 @@
-# 用 Agent 配置链航
+# 用 Agent 配置ChainPilot
 
 For Windows deployment, start with the read-only plan below. Ask the user to handle login, consent and Windows prompts. The English overview is in [README.md](README.md).
 
@@ -7,8 +7,8 @@ For Windows deployment, start with the read-only plan below. Ask the user to han
 ## 1. 获取并检查
 
 - 优先读取 [最新正式版](https://github.com/Selenyc/chainpilot/releases/latest) 的标签。下载同版 `chainpilot-vX.Y.Z-windows-x64-portable.zip` 和 `SHA256SUMS.txt`，比对 ZIP 文件名和 SHA-256，再解压到空目录。也可以检出该标签的完整源码，`setup.ps1` 会在需要时下载和校验对应的便携包。不要单独复制脚本或直接执行网页返回的文本。
-- 确认来源、脚本和目标目录。使用当前用户的 64 位 PowerShell 7 或 Windows PowerShell 5.1。请勿以管理员身份启动 Agent 或链航，不要更改系统执行策略。如果组织策略阻止执行，请说明被拦截的文件和原因。
-- 在解压目录或仓库根目录执行下面的命令。示例使用 PowerShell 会话内的调用方式，多个编号以逗号分开。检查阶段会运行链航的无窗口检查接口，不会启动助手、写入配置或登记唤醒。源码模式可能下载同版链航到临时目录。
+- 确认来源、脚本和目标目录。使用当前用户的 64 位 PowerShell 7 或 Windows PowerShell 5.1。请勿以管理员身份启动 Agent 或ChainPilot，不要更改系统执行策略。如果组织策略阻止执行，请说明被拦截的文件和原因。
+- 在解压目录或仓库根目录执行下面的命令。示例使用 PowerShell 会话内的调用方式，多个编号以逗号分开。检查阶段会运行ChainPilot的无窗口检查接口，不会启动助手、写入配置或登记唤醒。源码模式可能下载同版ChainPilot到临时目录。
 
 ```powershell
 & .\setup.ps1 -Mode Plan -Json
@@ -27,7 +27,7 @@ For Windows deployment, start with the read-only plan below. Ask the user to han
 
 ## 2. 安装并生成待确认步骤
 
-游戏范围、运行方式、时间、星期、通知、收尾操作和环境设置都由用户决定。保留已有选择，不套用示例值。说明选择了哪些游戏、要下载的项目和大小、写入位置、管理员弹窗及用途。只请求尚未授权的操作。保留手工步骤，已有同名或相同命令时不重复添加。写配置或升级前请从托盘退出链航，先等待正在执行的任务结束。
+游戏范围、运行方式、时间、星期、通知、收尾操作和环境设置都由用户决定。保留已有选择，不套用示例值。说明选择了哪些游戏、要下载的项目和大小、写入位置、管理员弹窗及用途。只请求尚未授权的操作。保留手工步骤，已有同名或相同命令时不重复添加。写配置或升级前请从托盘退出ChainPilot，先等待正在执行的任务结束。
 
 ```powershell
 & .\setup.ps1 -Mode Apply -Games starrail,ww -InstallDependencies -InstallTools -OpenGuide -Json
@@ -44,7 +44,7 @@ For Windows deployment, start with the read-only plan below. Ask the user to han
 
 新手指引会查找游戏，支持连接或下载助手。用户自行登录、选任务、试跑并核对游戏结果。只启用确认过的游戏。选择自动运行时，指引根据游戏申请所需权限，核对 Windows 登记后保存新定时。取消授权保留原定时。选择仅手动时可另外移除旧唤醒。手动运行可单次授权，不会重启界面。不要代点授权或运行。
 
-能独立完成并退出的步骤，在指引中点「确认并启用」。默认只手动运行，时间留空。先让用户选择是否定时，再问运行日和北京时间。用户确认需要 Windows 自动启动后点「开启自动运行」，由 Windows 显示系统授权。也可以在用户已明确确认下列步骤和时间后，从托盘退出链航，再执行等价命令。只把通过核对的编号传给 `-Ready`。
+能独立完成并退出的步骤，在指引中点「确认并启用」。默认只手动运行，时间留空。先让用户选择是否定时，再问运行日和北京时间。用户确认需要 Windows 自动启动后点「开启自动运行」，由 Windows 显示系统授权。也可以在用户已明确确认下列步骤和时间后，从托盘退出ChainPilot，再执行等价命令。只把通过核对的编号传给 `-Ready`。
 
 ```powershell
 & .\setup.ps1 -Mode Apply -Games zzz -Ready zzz -Json
@@ -69,6 +69,6 @@ For Windows deployment, start with the read-only plan below. Ask the user to han
 
 按需要选择一条，不要顺序全跑。`Doctor` 只做本地检查，失效和最近一次失败按从 1 开始的步骤序号列出。`report.diagnostics` 按每个步骤最近一次结果给出时间、退出码和处理建议，已解决的旧提示可在复测后核对。`CheckUpdates` 查询上游正式版。经确认后，`Update` 只更新带安装记录且版本可比较的指定助手，保留旧目录，新版本须重新设置并试跑。`Repair` 只修复已生成且未自定义命令的步骤，换路径后会停用。缺运行库可再次使用 `-Mode Apply -InstallDependencies`。
 
-`Rollback` 只恢复与当前配置摘要匹配的上一次部署配置。后续手动修改会阻止自动回退。配置备份位于 `%APPDATA%\chainpilot\setup-backups`，可能含通知密钥，请妥善保管。回退不会撤销 Windows 任务、运行库或程序文件。需要回退程序时退出链航，从安装目录的对应备份恢复替换过的文件，再核对设置和任务。
+`Rollback` 只恢复与当前配置摘要匹配的上一次部署配置。后续手动修改会阻止自动回退。配置备份位于 `%APPDATA%\chainpilot\setup-backups`，可能含通知密钥，请妥善保管。回退不会撤销 Windows 任务、运行库或程序文件。需要回退程序时退出ChainPilot，从安装目录的对应备份恢复替换过的文件，再核对设置和任务。
 
 最后说明已安装、已验证、等待用户操作和仍未验证的内容。进程正常退出只能说明进程状态，不能证明游戏奖励已领取。

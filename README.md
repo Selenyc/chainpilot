@@ -60,7 +60,7 @@ Use absolute paths for overrides. If the work directory is empty, child commands
 - Enter an exact `.exe` basename for optional cleanup. Cleanup is limited to your user and session. An unrelated application in the same session can have the same name.
 - **环境与设置** saves switches and selections immediately. Text and number fields save when you pause typing or leave the field. If input is invalid or a write fails, ChainPilot warns you before leaving the page.
 - Schedules use Beijing time (UTC+8). Register or update the optional Windows wake task separately in Settings to start silently one minute early. ChainPilot exits after the scheduled chain and countdown finish unless its window is visible. Windows requests administrator confirmation to register or remove it. The default uses ordinary privileges in the logged-in account. Sleep wake-up depends on Windows and hardware wake timers. Empty weekdays means every day.
-- A trigger received while busy waits until the chain and countdown are idle on the same day. A successful worker launch consumes the day's slot. Missed triggers are not backfilled. Re-register any old wake task in Settings to apply the new privilege and instance policy.
+- A trigger received while busy waits until the chain and countdown are idle on the same day. A successful worker launch consumes the day's slot. Missed triggers are not backfilled. The app-managed Windows wake task is `\\ChainPilot\\DailyWake`. Re-register it in Settings after changing privilege or instance policy. Legacy disabled tasks use the names `ChainPilot停止`, `ChainPilot单独运行` and `ChainPilot启动`.
 - Failure screenshots are off by default. With both the global and step switches enabled, failures capture the primary display before forced termination or cleanup and write a local PNG beside the default logs directory. The default retention is 14 days. Mute, HDR, and Bluetooth are restored on a best-effort basis. A forced exit or device change can prevent restoration.
 - Completion actions run after a successful chain and a cancellable countdown of 5–3600 seconds. The `sleep` action requests Windows hibernation. Availability depends on Windows power settings. Single-step tests record their results without sending completion notifications or launching completion actions.
 
@@ -122,6 +122,8 @@ Use Node.js 22.18+ (or a newer LTS), Rust stable x86_64 MSVC, Visual Studio C++ 
 ```powershell
 npm ci
 npm test
+npm run test:scroll
+npm run test:focus
 npm run build
 Push-Location src-tauri
 cargo test --locked
@@ -130,6 +132,8 @@ node scripts/build-release.mjs
 node scripts/pack-release.mjs --tag v1.5.1
 .\tests\setup.test.ps1
 ```
+
+`npm run test:scroll` and `npm run test:focus` use the installed Microsoft Edge in headless mode. They build the frontend in memory and simulate Tauri calls using example data. Neither test launches tasks or reads your configuration.
 
 The build script runs `cargo build --release --locked --features custom-protocol` with Rust path remapping. Packaging checks the manifest and lockfile versions, the x64 executable format, and build-machine strings. It writes the portable ZIP and checksum file to `dist-release`. The release workflow verifies the tag, build commit, and checksum before creating a draft. [Release workflow](.github/workflows/release.yml)
 

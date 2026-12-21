@@ -1,0 +1,162 @@
+/* Keep controls that affect a single step beside that step. */
+@media (max-width: 1090px) {
+  .chain-sort { display: none; }
+  .pipeline-actions { gap: 5px; }
+  .pipeline-actions .actions + .actions { padding-left: 5px; }
+  .pipeline-actions .actions { gap: 0; }
+  .pipeline-actions .pipeline-toggle { margin-right: 3px; }
+  .pipeline-order { gap: 4px; }
+  .pipeline-step { gap: 6px; padding-right: 0; }
+  .pipeline-info h3 { font-size: 14px; }
+  .step-meta { gap: 7px; }
+}
+@media (max-width: 880px) {
+  .pipeline-actions { flex-direction: column; align-items: end; }
+  .pipeline-actions .actions + .actions { padding-left: 0; border-left: 0; }
+  .pipeline-actions .actions { gap: 4px; }
+}
+@media (max-width: 650px) {
+  .pipeline-step { grid-template-columns: auto minmax(0, 1fr); }
+  .chain-head .actions { width: 100%; }
+  .pipeline-actions { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
+  .pipeline-actions .actions { gap: 1px; }
+  .pipeline-actions .actions + .actions { margin-left: auto; }
+}
+@media (max-width: 650px), (max-height: 440px) {
+  .chain-head { position: static; }
+  .pipeline-actions button { scroll-margin-top: 6px; }
+}
+
+@media (max-width: 850px) {
+  .terminal-bar .actions { gap: 6px; }
+  .terminal-bar { padding: 8px; }
+  .terminal-bar .actions button:not(.switch) { padding-inline: 7px; }
+  .log-line { grid-template-columns: 68px 46px minmax(80px, 22%) 1fr; padding: 3px 10px; }
+  .log-tools { gap: 6px; }
+  .log-tools select { min-width: 92px; }
+  .matrix-tools { padding: 10px; }
+}
+@media (max-width: 720px) {
+  .page-logs { height: auto; }
+  .terminal { flex: none; height: max(260px, calc(100dvh - 288px)); }
+  .log-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .log-search, .log-tools .clear-filters { grid-column: 1 / -1; }
+  .log-line { grid-template-columns: 70px 40px minmax(0, 1fr); padding-block: 6px; gap: 4px; }
+  .log-line span:last-child { grid-column: 1 / -1; }
+  .auto-scroll { width: 100%; }
+  .terminal-bar .actions { width: 100%; }
+  .settings-bar { position: static; }
+  .settings-card { scroll-margin-top: 6px; }
+  .settings-card :is(input, select, textarea, button) { scroll-margin-top: 6px; }
+  .settings-overview { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .settings-nav { position: static; display: flex; gap: 5px; overflow-x: auto; padding-bottom: 2px; }
+  .settings-nav button { flex: 0 0 auto; width: auto; min-height: 42px; padding: 7px 10px; }
+  .settings-nav button > span { white-space: nowrap; }
+  .settings-nav button small { display: none; }
+  .theme-choice-grid { grid-template-columns: minmax(0, 1fr); }
+  .guide-rail { gap: 6px; }
+  .guide-rail span, .guide-rail button { gap: 5px; }
+  .guide-rail b { flex: none; }
+  .guide-rail span { font-size: 13px; }
+  .guide-rail span:not(:last-child)::after { min-width: 6px; }
+  .simple-guide { grid-template-columns: minmax(0, 1fr); }
+  .simple-guide > .guide-card { min-width: 0; padding: 16px; }
+  .simple-guide h2 { font-size: 19px; }
+  .simple-guide .guide-card > p { font-size: 14px; }
+  .simple-guide .guide-card button { max-width: 100%; white-space: normal; }
+  .run-record > summary { grid-template-columns: auto 1fr auto; row-gap: 6px; }
+  .run-record > summary small { grid-column: 2/4; }
+  .run-record > summary > svg:last-child { grid-column: 3; grid-row: 1; }
+  .run-record > summary span:nth-child(3) { grid-row: 2; grid-column: 2; }
+}
+@media (max-width: 585px) {
+  .app-shell { display: flex; flex-direction: column; }
+  .sidebar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    position: static;
+    height: auto;
+    overflow: visible;
+    padding: 8px 10px;
+    gap: 6px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { justify-content: start; gap: 6px; }
+  .brand img { height: 26px; width: 26px; }
+  .brand div { display: block; }
+  .brand strong { font-size: 15px; }
+  .brand small { display: none; }
+  .sidebar nav { display: grid; grid-column: 1/-1; grid-row: 2; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 3px; }
+  .sidebar .nav-section { display: contents; }
+  .sidebar nav button { flex-direction: column; gap: 2px; min-height: 47px; }
+  .sidebar nav small { display: block; font-size: 11px; color: inherit; }
+  .sidebar-bottom { grid-column: 2; grid-row: 1; display: flex; align-items: center; gap: 2px; margin: 0; }
+  .sidebar-tools, .theme-tools { flex-direction: row; margin: 0; padding: 0; border: 0; background: transparent; gap: 1px; }
+  .side-schedule, .sidebar-tools .icon-button { width: 30px; padding: 0; min-height: 32px; }
+  .state-indicator { margin-right: 8px; font-size: 12px; }
+  main { padding: 14px 12px 22px; }
+  h1 { font-size: 22px; }
+  .page-head { min-height: 32px; margin-bottom: 14px; }
+  .status-grid { gap: 12px 0; }
+  .countdown, .dialog-actions, .evidence-log-head, .screenshot-tools { flex-wrap: wrap; }
+  .countdown { gap: 8px; }
+  .countdown > div { flex-wrap: wrap; }
+  .matrix-scroll { max-height: max(260px, calc(100dvh - 190px)); }
+  .matrix-table { --day-width: 40px; }
+  .matrix-table.compact { --day-width: 28px; }
+  .matrix-column { padding-inline: 0; font-size: 12px; }
+  .matrix-column input { width: 45px; }
+  .matrix-name strong { font-size: 12px; }
+  .matrix-table th:first-child { width: min(var(--step-width), calc(100vw - 155px)); }
+  .matrix-scroll { scroll-padding-left: min(var(--step-width), calc(100vw - 155px)); }
+  .matrix-table { min-width: calc(min(var(--step-width), 100vw - 155px) + var(--days) * var(--day-width)); }
+  .matrix-tools .actions { flex-wrap: wrap; }
+  .matrix-tools .actions > button { padding-inline: 8px; font-size: 13px; }
+  .segmented button { padding-inline: 7px; font-size: 13px; }
+  .run-list > summary { flex-wrap: wrap; }
+  .dialog-head { gap: 5px; padding-inline: 10px; }
+  .dialog-head .icon-button { flex: none; }
+  .dialog-head h2 { font-size: 16px; }
+  .dialog-scroll-hint { font-size: 11px; white-space: normal; }
+  .dialog-content { padding: 12px; }
+  .dialog-actions button, .wake-block button, .avatar-editor button { max-width: 100%; white-space: normal; }
+  .screenshot-tools { gap: 5px; padding: 6px; }
+  .screenshot-tools button:not(.icon-button) { font-size: 12px; padding-inline: 6px; }
+  .screenshot-tools output { min-width: 36px; }
+  .lightbox { width: calc(100vw - 16px); height: calc(100dvh - 20px); }
+  .chain-head .actions button { font-size: 13px; min-height: 35px; padding-inline: 9px; }
+  .pipeline-filters { padding-bottom: 8px; }
+  .settings-grid .settings-card + .settings-card { border-top: 1px solid var(--line); }
+  .settings-grid { gap: 0; }
+  .settings-category > .settings-card { padding: 15px 13px; }
+  .settings-category-head h2 { font-size: 20px; }
+  .settings-action-row { align-items: flex-start; flex-direction: column; }
+  .settings-bar nav button { min-height: 32px; padding-inline: 6px; font-size: 12px; }
+  .game-choices { grid-template-columns: minmax(0,1fr); }
+}
+@media(max-width: 420px) {
+  .state-indicator { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .terminal-bar .actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .terminal-bar .actions button:last-child { grid-column: 1/-1; }
+  .terminal-bar .actions button:not(.switch) { gap: 5px; }
+  .terminal-bar .actions button:not(.switch) svg { display: none; }
+  .hardware-tile { padding-inline: 9px; }
+  .hardware-tile strong { font-size: 14px; }
+  .hardware-tile span { gap: 4px; }
+  .guide-rail { gap: 5px; }
+  .guide-rail b { width: 21px; line-height: 21px; }
+  .guide-rail button { padding: 4px; margin: -4px; }
+  .form-grid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .step-form .form-grid { grid-template-columns: minmax(0,1fr); }
+  .dialog-actions button { font-size: 13px; }
+  .check-actions { justify-content: space-between; }
+  .run-body { padding-inline: 3px; }
+}
+@media(max-height: 500px) {
+  .settings-bar { position: static; }
+  .settings-card { scroll-margin-top: 6px; }
+  .page-logs { height: auto; }
+  .terminal { flex: none; height: 260px; }
+}

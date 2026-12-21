@@ -11,10 +11,10 @@
   },
   "app": {
     "windows": [{
-      "label": "main", "title": "ChainPilot · 链航", "visible": false,
-      "dragDropEnabled": false,
+      "label": "main", "title": "ChainPilot", "visible": false,
+      "dragDropEnabled": false, "decorations": false, "shadow": true,
       "width": 1160, "height": 760, "minWidth": 920, "minHeight": 620,
-      "center": true, "backgroundColor": "#f3f5f8"
+      "center": true, "transparent": true
     }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",

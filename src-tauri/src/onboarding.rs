@@ -288,7 +288,7 @@ pub async fn install_tool(
 ) -> Result<catalog::Match> {
     let config = engine.snapshot().config;
     if !system_ops::is_standard_process() {
-        return Err("请用普通权限打开链航再下载。".into());
+        return Err("请用普通权限打开ChainPilot再下载。".into());
     }
     blocking(move || {
         static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -298,9 +298,9 @@ pub async fn install_tool(
             return Err("请重新检查已有助手和游戏位置。".into());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let parent = exe.parent().ok_or("找不到链航目录")?.join("assistants");
+        let parent = exe.parent().ok_or("找不到ChainPilot目录")?.join("assistants");
         std::fs::create_dir_all(&parent)
-            .map_err(|_| "这里无法保存助手，请把链航放在个人文件夹里再试。")?;
+            .map_err(|_| "这里无法保存助手，请把ChainPilot放在个人文件夹里再试。")?;
         let dest = parent.join(&id);
         if !catalog::fixed_local_file(&dest) || dest.try_exists().unwrap_or(true) {
             return Err("已保留原有助手文件夹。请选择已安装的助手。".into());

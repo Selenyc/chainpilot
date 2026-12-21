@@ -30,6 +30,14 @@ jobs:
         run: npm ci
       - name: Test frontend
         run: npm test
+      - name: Test dialog scrolling in Edge
+        run: npm run test:scroll
+      - name: Test keyboard focus in Edge
+        run: npm run test:focus
+      - name: Test desktop title bar and window materials in Edge
+        run: npm run test:window
+      - name: Test light and dark colors in Edge
+        run: npm run test:colors
       - name: Build frontend
         run: npm run build
       - name: Test Rust backend

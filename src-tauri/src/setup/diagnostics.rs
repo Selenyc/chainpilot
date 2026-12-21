@@ -36,6 +36,28 @@ fn tail(root: &Path, path: Option<&str>) -> Option<String> {
 
 type Hint = (&'static str, &'static str);
 
+// OneDragon may log recovered timeouts at intermediate nodes. Prefer its last
+// top-level result, and only use a timeout status when that result is absent.
+fn assistant_timed_out(log: &str) -> bool {
+    let mut timed_out = false;
+    for line in log.lines().rev() {
+        let timeout = line.contains("返回状态 执行超时") || line.contains("执行失败：执行超时");
+        if let Some((command, result)) = line
+            .split_once("指令[")
+            .and_then(|(_, s)| s.split_once(']'))
+        {
+            if command.trim() == "一条龙" {
+                let result = result.trim_start();
+                if result.starts_with("执行成功") || result.starts_with("执行失败") {
+                    return result.starts_with("执行失败") && timeout;
+                }
+            }
+        }
+        timed_out |= timeout || line.trim() == "执行超时";
+    }
+    timed_out
+}
+
 fn business_failure(log: &str) -> Option<Hint> {
     if log.contains("game launch or capture initialization is incomplete") {
         Some((
@@ -49,6 +71,11 @@ fn business_failure(log: &str) -> Option<Hint> {
         Some((
             "task_failed",
             "助手报告任务失败。请查看步骤日志，核对未完成的任务。",
+        ))
+    } else if assistant_timed_out(log) {
+        Some((
+            "task_timeout",
+            "助手任务执行超时。请核对登录窗口和游戏内未完成的任务。",
         ))
     } else if log.lines().any(|line| {
         line.split_once("检查每日奖励结果").is_some_and(|(_, v)| {
@@ -249,6 +276,23 @@ mod tests {
         }
         assert!(log_hint("主菜单\n执行任务\n主菜单\n主菜单").is_none());
         assert!(business_failure("[error] 已恢复\n检查每日奖励结果：已领取").is_none());
+        assert_eq!(
+            business_failure("指令[ 一条龙 ] 执行失败 返回状态 执行超时")
+                .unwrap()
+                .0,
+            "task_timeout"
+        );
+    }
+
+    #[test]
+    fn recovered_timeouts_and_timeout_settings_are_not_failures() {
+        for text in [
+            "执行超时设置为 180 秒",
+            "指令[ 登录 ] 执行失败 返回状态 执行超时\n指令[ 一条龙 ] 执行成功 返回状态 成功",
+            "指令[ 一条龙 ] 执行失败 返回状态 执行超时\n指令[一条龙] 执行成功",
+        ] {
+            assert!(business_failure(text).is_none());
+        }
     }
 
     #[test]
@@ -278,5 +322,10 @@ mod tests {
         }
         fs::write(&path, "[ERROR] 任务失败: daily").unwrap();
         assert!(warning(dir.path(), &path).is_some());
+        fs::write(&path, "指令[ 一条龙 ] 节点 检测游戏窗口 返回状态 执行超时").unwrap();
+        assert_eq!(
+            warning(dir.path(), &path),
+            Some("助手任务执行超时。请核对登录窗口和游戏内未完成的任务。")
+        );
     }
 }

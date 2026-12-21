@@ -126,9 +126,9 @@ export function nextAction(config: Config, admin: boolean, health: DashboardHeal
     return { page: 0, step: steps[failed.step - 1]!.id, text: steps[failed.step - 1]!.name +
       (permission ? ' 上次遇到权限问题。' : ' 上次没顺利完成。'), button: '处理并试跑' }
   }
-  if (!schedule.enabled && !schedule.manual_only) return { page: 1, text: '想让链航每天自己跑吗？', button: '选择运行方式' }
+  if (!schedule.enabled && !schedule.manual_only) return { page: 1, text: '想让ChainPilot每天自己跑吗？', button: '选择运行方式' }
   if (schedule.enabled && !wakeDetails(schedule, health.wake).matches)
-    return { page: 1, text: '目前要保持链航打开，才能到点运行。', button: '设置自动启动' }
+    return { page: 1, text: '目前要保持ChainPilot打开，才能到点运行。', button: '设置自动启动' }
   return { page: 2, text: schedule.enabled ? '已设置自动运行 · 北京时间 ' + schedule.time_hhmm : '已设置为手动运行', button: '查看或修改' }
 }
 

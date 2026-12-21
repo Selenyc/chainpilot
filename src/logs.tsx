@@ -53,9 +53,9 @@ export function Logs({ lines, open, clear, pending, flash }: {
     } catch { flash('无法写入剪贴板', 'error') }
   }
 
-  return <section className="panel logs-panel">
+  const filtered = Boolean(keyword.trim() || level || source)
+  return <section className="logs-panel">
     <div className="log-tools">
-      <small>北京时间 UTC+8</small>
       <label className="log-search"><Icon name="search" /><input aria-label="搜索日志" type="search"
         placeholder="搜索日志或步骤名称" value={keyword} onChange={event => setKeyword(event.target.value)} /></label>
       <select aria-label="按日志级别筛选" value={level} onChange={event => setLevel(event.target.value)}>
@@ -64,6 +64,11 @@ export function Logs({ lines, open, clear, pending, flash }: {
       <select aria-label="按日志来源筛选" value={source} onChange={event => setSource(event.target.value)}>
         <option value="">全部来源</option>{Object.entries(sources).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select>
+      {filtered && <button className="text-button clear-filters" onClick={() => {
+        setKeyword('')
+        setLevel('')
+        setSource('')
+      }}><Icon name="close" size={15}/>清除筛选</button>}
     </div>
     <div className="terminal-shell">
       <div className="terminal-bar"><span><Icon name="terminal" /><strong>运行输出</strong><small>{shown.length} / {lines.length} 行</small></span>
@@ -75,14 +80,16 @@ export function Logs({ lines, open, clear, pending, flash }: {
         </div>
       </div>
       <div className="terminal" ref={terminal} tabIndex={0} aria-label="实时日志输出"
-        onWheel={event => { if (event.deltaY < 0) setAutoScroll(false) }}>
-        {shown.length === 0 && <p className="terminal-empty">{lines.length ? '没有符合筛选条件的日志。' : '运行日志将在这里显示。'}</p>}
+        onWheel={event => { if (event.deltaY < 0) setAutoScroll(false) }}
+        onKeyDown={event => { if (['Home', 'ArrowUp', 'PageUp'].includes(event.key)) setAutoScroll(false) }}>
+        {shown.length === 0 && <p className="terminal-empty" role="status">{lines.length ? '没有符合筛选条件的日志。' : '运行日志将在这里显示。'}</p>}
         {shown.map(line => {
           const origin = logSource(line)
           return <div className={`log-line log-${line.level} log-origin-${origin}`} key={line.seq}>
             <time dateTime={line.time}>{clock.format(new Date(line.time))}</time>
             <span className="log-level">{levels[line.level] ?? line.level}</span>
-            <span>{line.step ? <b>[{line.step}] </b> : <b>[{sources[origin]}] </b>}{line.message}</span>
+            <b>{line.step ?? sources[origin]}</b>
+            <span>{line.message}</span>
           </div>
         })}
       </div>

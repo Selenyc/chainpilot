@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type {
-  Config, EnvironmentStatus, MatrixHistory, NotificationConfig, Snapshot, Theme, Trigger, WakeTaskStatus,
+  Config, EnvironmentStatus, MatrixHistory, NotificationConfig, Snapshot, Theme, Trigger, WakeTaskStatus, WindowMaterial,
 } from './model.ts'
 
 type LogLocation = { path: string | null; runId: string | null }
@@ -21,6 +21,7 @@ interface Commands {
   get_state: [undefined, Snapshot]
   save_config: [{ config: Config }, void]
   set_window_theme: [{ theme: Theme }, void]
+  set_window_material: [{ material: WindowMaterial }, string | null]
   read_step_avatar: [{ path: string }, string]
   pick_step_avatar: [{ stepId: string }, string | null]
   extract_exe_icon: [{ exePath: string; stepId: string; workingDir: string | null }, string]

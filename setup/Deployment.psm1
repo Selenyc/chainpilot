@@ -156,7 +156,7 @@ function Install-ChainPilotFiles {
     $targetExe=Join-Path $Destination 'chainpilot.exe'
     if ([IO.File]::Exists($targetExe) -and
         (Get-Process -Name chainpilot -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $targetExe })) {
-        throw '请先从托盘退出正在运行的链航'
+        throw '请先从托盘退出正在运行的ChainPilot'
     }
     $parent = [IO.Directory]::CreateDirectory($Destination).FullName
     $staging = New-WorkDirectory $parent

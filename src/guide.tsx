@@ -1,3 +1,4 @@
+import { pageScroller } from './window-frame.tsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { call } from './api.ts'
 import { actionLabel } from './model.ts'
@@ -67,7 +68,7 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
   const current = page ?? 0
   const go = (index: number, id: string | null = null) => {
     setPage(index); setSelected(id); setCandidate(null); setTrial(null); setProblem('')
-    window.scrollTo(0, 0)
+    pageScroller().scrollTo(0, 0)
   }
   const step = steps.find(s => s.id === selected)
   const index = step ? steps.indexOf(step) + 1 : 0
@@ -84,6 +85,9 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
   const elevated = schedule.allow_elevated
   const ready = pathsReady && (saved.enabled ? matches && (!state.requires_admin || saved.allow_elevated) && (!saved.allow_elevated || scan?.can_elevate) : saved.manual_only)
   const summary = enabled.map(s => s.name).join(' → ')
+  const order = enabled.length ? <ol className="guide-order" aria-label="已启用步骤的执行顺序">
+    {enabled.map((s, i) => <li key={s.id}><span aria-hidden="true">{i + 1}</span>{s.name}</li>)}
+  </ol> : <p>还没选好游戏</p>
   const after = state.config.post_action.action === 'none' ? '运行结束后保持电脑当前状态。' : '全部成功后将' + actionLabel[state.config.post_action.action] + '。'
   const signature = JSON.stringify([state.config, schedule, selected, wake?.exists, wake?.current_install])
   const ask = (kind: NonNullable<typeof confirm>['kind']) => setConfirm({ kind, signature })
@@ -154,7 +158,7 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
       })
       return
     }
-    void work('请在 Windows 弹窗中确认，链航会自动检查结果…', async () => {
+    void work('请在 Windows 弹窗中确认，ChainPilot会自动检查结果…', async () => {
       if (kind === 'remove') {
         setWake(await call('remove_wake_task'))
         return
@@ -183,16 +187,16 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
       </> : !tool ? <>
         {i.tools.length ? <><p>你平时用的是哪一个？</p>
           {i.tools.map(path => <button key={path} className="choice" disabled={waiting} onClick={() => find(i, null, game, path)}>{path}</button>)}</> : <>
-          <p>链航可以从 GitHub 下载 {i.tool} {i.release.tag}，校验后解压到链航旁的 assistants 文件夹。不会替你启动游戏。</p>
+          <p>ChainPilot可以从 GitHub 下载 {i.tool} {i.release.tag}，校验后解压到ChainPilot旁的 assistants 文件夹。不会替你启动游戏。</p>
           <button className="primary" disabled={waiting || state.is_elevated} onClick={() => void work('正在下载和校验 ' + i.tool + '，请保持窗口打开…', async () => {
             setCandidate(await call('install_tool', { id: i.id, game }))
           })}>下载并安装助手 · {Math.ceil(i.release.size / 1048576)} MB</button>
-          {state.is_elevated && <p>下载助手需要普通权限。请退出链航后双击打开。</p>}
+          {state.is_elevated && <p>下载助手需要普通权限。请退出ChainPilot后双击打开。</p>}
           {problem && <button disabled={waiting} onClick={() => void work('正在打开官方下载页…', () => call('open_setup_location', { id: i.id, website: true }))}>打开官方下载页</button>}
         </>}
         <button disabled={waiting} onClick={() => find(i, 'tool')}>我已安装，选择助手</button>
       </> : <>
-        <p>{step ? '换好位置后会暂停这个游戏，试跑成功再启用。' : '先把助手连到链航，稍后再试跑。'}</p>
+        <p>{step ? '换好位置后会暂停这个游戏，试跑成功再启用。' : '先把助手连到ChainPilot，稍后再试跑。'}</p>
         <div className="guide-path">{game}<br />{tool}</div>
         <button disabled={waiting || !i.step} className="primary" onClick={() => connect(i)}>{step ? '使用新位置并暂停' : '连接助手'}</button>
         <button disabled={waiting} onClick={() => find(i, 'tool')}>换个助手</button>
@@ -204,8 +208,13 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
   const others = scan?.items.filter(i => !i.step_ids.length) ?? []
   const first = broken[0] ?? steps.find(s => !s.enabled)
   return <div className="setup-guide simple-guide">
-    <div className="guide-rail" aria-label="设置进度">{['选游戏', '选时间', '完成'].map((name, n) =>
-      <span key={name} aria-current={current === n ? 'step' : undefined}><b>{n + 1}</b>{name}</span>)}</div>
+    <nav className="guide-rail" aria-label="设置进度">{['选游戏', '选时间', '完成'].map((name, n) => {
+      const canReturn = n < current || (n === 0 && (step || candidate))
+      const label = <><b aria-hidden="true">{n + 1}</b>{name}</>
+      return <span key={name} aria-current={current === n ? 'step' : undefined}>
+        {canReturn ? <button disabled={waiting} onClick={() => go(n)} title={n === 0 ? '返回游戏列表' : '返回选时间'}>{label}</button> : label}
+      </span>
+    })}</nav>
     <section className="panel guide-card">
       {working && <div role="status" className="guide-note">{working}</div>}
       {problem && <p role="alert">{problem}</p>}
@@ -217,12 +226,12 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
           <h2>{live ? '正在试跑' : success ? '游戏里的任务完成了吗？' : bad ? '找不到程序' : '试跑一次'} · {step.name}</h2>
           {live ? <><p>正在等助手完成。请留在电脑前，如果弹出 Windows 授权，请核对程序名称。</p>
             <button disabled={pending || state.stopping} onClick={abort}>停止试跑</button></> :
-          bad ? <><p>这个步骤使用了自定义命令，链航会保留原设置。可以先跳过，继续设置其他游戏。</p>
+          bad ? <><p>这个步骤使用了自定义命令，ChainPilot会保留原设置。可以先跳过，继续设置其他游戏。</p>
             {step.enabled && <button className="primary" disabled={waiting} onClick={() => ask('skip')}>先跳过这个游戏</button>}
             <button onClick={tasks}>编辑原任务</button></> :
           success ? <>
             <p>助手已经正常退出。请确认游戏内的任务或奖励确实完成了。</p>
-            {remember && <p>这次使用了管理员权限。记住后，链航会在运行这个任务前请求授权。自动运行需要单独确认。</p>}
+            {remember && <p>这次使用了管理员权限。记住后，ChainPilot会在运行这个任务前请求授权。自动运行需要单独确认。</p>}
             {saved.enabled && !step.enabled && <p>启用后会加入已有定时，{days(saved.weekdays)} 北京时间 {saved.time_hhmm} 执行。{saved.allow_elevated && '已有定时会以管理员身份运行这个任务。'}</p>}
             <button className="primary" disabled={waiting} onClick={() => remember ? toggle(step.id, true, true) : step.enabled ? go(0) : toggle(step.id, true)}>
               {remember ? '已完成，记住权限需求并启用' : step.enabled ? '已完成，返回游戏列表' : '已完成，启用这个游戏'}</button>
@@ -242,7 +251,7 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
           </>}
         </> : <>
           <h2>{broken.length ? '有游戏需要重新连接' : steps.length ? '想运行哪些游戏？' : '先选一个想自动运行的游戏'}</h2>
-          <p>{broken.length ? '点下面的游戏，链航会帮你重新找文件。' : steps.length ? '只会运行已启用的游戏。其他游戏可以以后再加。' : '点一个游戏，链航会帮你找游戏和助手。'}</p>
+          <p>{broken.length ? '点下面的游戏，ChainPilot会帮你重新找文件。' : steps.length ? '只会运行已启用的游戏。其他游戏可以以后再加。' : '点一个游戏，ChainPilot会帮你找游戏和助手。'}</p>
           {steps.map((s, n) => {
             const missing = scan.missing.includes(n + 1)
             return <div className="guide-row" key={s.id}><div><strong>{s.name}</strong>
@@ -254,7 +263,7 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
           {!!others.length && <div className="game-choices">{[...others].sort((a, b) => Number(!!b.games.length) - Number(!!a.games.length)).map(i =>
             <button key={i.id} disabled={waiting} onClick={() => setCandidate(i)}>
               <strong>{i.name}</strong><small>{i.games.length ? i.tools.length ? '已找到游戏和助手' : '已找到游戏' : '选择游戏位置'}</small>
-              <b>＋</b>
+              <Icon name="plus" size={18}/>
             </button>)}</div>}
           <footer><button disabled={waiting} onClick={() => void refresh()}><Icon name="refresh" />{loading ? '正在查找' : '重新查找'}</button>
             <button disabled={busy} onClick={tasks}>添加其他程序</button></footer>
@@ -263,8 +272,8 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
           {bad && editable && step?.enabled && <button disabled={waiting} onClick={() => ask('skip')}>先跳过这个游戏</button>}
           {step && !bad && <button disabled={busy} onClick={tasks}>编辑任务</button>}</footer>}
       </> : current === 1 ? <>
-        <h2>{saved.enabled && !matches ? '让链航到点自动运行' : '希望什么时候运行？'}</h2>
-        <p>{summary || '还没选好游戏'}</p>
+        <h2>{saved.enabled && !matches ? '让ChainPilot到点自动运行' : '希望什么时候运行？'}</h2>
+        {order}
         {!pathsReady ? <button className="primary" onClick={() => go(0)}>先选好游戏</button> : <>
           <div className="guide-options">
             <label className="field">北京时间<input type="time" value={time} disabled={busy} onChange={e => setTime(e.target.value)} /></label>
@@ -277,10 +286,10 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
                 onClick={() => setWeekdays(active ? weekdays.filter(d => d !== n) : [...weekdays, n].sort())}>{day}</button>
             })}</div>}
           </div>
-          {state.is_elevated ? <p role="alert">这是管理员窗口，不能在这里设置自动运行。请从托盘退出链航，再双击打开。</p> :
+          {state.is_elevated ? <p role="alert">这是管理员窗口，不能在这里设置自动运行。请从托盘退出ChainPilot，再双击打开。</p> :
             elevated && !scan.can_elevate ? <p role="alert">当前 Windows 账户不能自动取得管理员权限。可以选手动运行，或切换到管理员账户。</p> :
             !wake ? <><p>暂时没能连接到 Windows，原来的设置会保留。</p><button disabled={waiting} onClick={() => void refresh()}>重新连接</button></> : <>
-              <p>{!valid ? time ? '请选择至少一天。' : '先选一个时间。' : elevated ? '链航会一起申请所需权限。Windows 确认后，以后到点无需再点。' : '设置后，链航即使关着也能到点启动。'}</p>
+              <p>{!valid ? time ? '请选择至少一天。' : '先选一个时间。' : elevated ? 'ChainPilot会一起申请所需权限。Windows 确认后，以后到点无需再点。' : '设置后，ChainPilot即使关着也能到点启动。'}</p>
               <button className="primary" disabled={waiting || !canAuto} onClick={() => ask('auto')}>
                 {wakeDetails(schedule, wake).matches && matches ? '确认时间' : saved.enabled ? '更新并检查自动运行' : '开启自动运行'}</button>
             </>}
@@ -289,11 +298,11 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
         <footer><button disabled={busy} onClick={() => go(0)}>← 更改游戏</button></footer>
       </> : <>
         <h2>{ready ? saved.enabled ? '自动运行已设置好' : '已设置为手动运行' : '还差一步'}</h2>
-        <p>{summary}</p>
+        {order}
         {ready ? <>
           {saved.enabled ? <>
-            <div className="guide-note good">✓ 已向 Windows 核对 · {days(saved.weekdays)} 北京时间 {saved.time_hhmm} 开始</div>
-            <p>可以关闭链航。到点请保持电脑开机或可唤醒，登录 Windows 并解锁桌面。</p>
+            <div className="guide-note good"><Icon name="circleCheck" size={18}/>已向 Windows 核对 · {days(saved.weekdays)} 北京时间 {saved.time_hhmm} 开始</div>
+            <p>可以关闭ChainPilot。到点请保持电脑开机或可唤醒，登录 Windows 并解锁桌面。</p>
           </> : <p>想跑时点「立即运行」。需要授权时，按 Windows 提示确认即可。</p>}
           <p>{after}</p>
           <button disabled={waiting} className="primary" onClick={home}>完成，回到首页</button>
@@ -314,7 +323,7 @@ export function Guide({ state, pending, save, run, abort, refreshState, destinat
       <div className="dialog-content">
         {confirm.kind === 'auto' ? <>
           <strong>{upcoming}</strong><p>{summary}</p>
-          <p>Windows 会提前一分钟启动链航。{after}</p>
+          <p>Windows 会提前一分钟启动ChainPilot。{after}</p>
           {elevated && <p>以后整条任务链都会使用管理员权限，包括脚本、前后置命令和清理操作。只授权你信任的程序。</p>}
           {foreign && <p role="alert">已有定时属于其他程序位置或账户。继续会替换它。</p>}
           <p>如果 Windows 询问是否允许更改，确认后点「是」。</p>

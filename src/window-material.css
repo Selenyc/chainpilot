@@ -1,0 +1,123 @@
+/* Keep the root opaque until the native backdrop is ready. The caption floats
+   above both columns, so their materials run all the way to the top edge. */
+@media (forced-colors: none) {
+  :root.desktop:is([data-material="mica"], [data-material="acrylic"], [data-material="transparent"]) {
+    background: transparent;
+    --window-tint: 22%;
+  }
+  :root.desktop[data-material="acrylic"] { --window-tint: 12%; }
+  :root.desktop[data-material="transparent"] {
+    --window-tint: calc(100% - var(--window-transparency, 20%));
+    --glass-ink: color-mix(in srgb, var(--muted), var(--ink) calc(var(--window-transparency) * 2.5));
+    --glass-accent: color-mix(in srgb, var(--accent-ink), var(--ink) calc(var(--window-transparency) * 2.5));
+  }
+  .desktop[data-material="transparent"] :is(.page-head, .scope-tabs, .window-frame, .sidebar, .filter-state, .queue-row) {
+    --muted: var(--glass-ink);
+    --accent-ink: var(--glass-accent);
+  }
+  .desktop[data-material]:not([data-material="solid"]) .app-shell {
+    background: color-mix(in srgb, var(--canvas) var(--window-tint), transparent);
+  }
+  .desktop[data-material]:not([data-material="solid"]) .sidebar {
+    background: color-mix(in srgb, var(--sidebar) 54%, transparent);
+    border-color: color-mix(in srgb, var(--line-strong) 58%, transparent);
+  }
+  .desktop[data-material]:not([data-material="solid"]) :is(.daily-progress, .panel) {
+    background-color: color-mix(in srgb, var(--card) 80%, transparent);
+  }
+  .desktop[data-material]:not([data-material="solid"]) .queue-row {
+    background-color: color-mix(in srgb, var(--row, var(--canvas)) 60%, transparent);
+  }
+}
+
+.material-launcher { margin-inline-start: auto; }
+@media (min-width: 821px) {
+  .desktop .sidebar-tools { padding-inline: 0; margin-inline: -4px; }
+}
+@media (min-width: 821px) and (max-width: 1020px) {
+  .desktop .sidebar-tools { margin-inline: -6px; }
+  .desktop .theme-tools { gap: 0; }
+  .desktop .sidebar-tools .icon-button { width: 30px; }
+}
+@media (max-width: 405px) {
+  .desktop .brand div { display: none; }
+}
+
+/* Leave the live preview visible outside the picker. */
+dialog:has(.material-picker)::backdrop { background: rgb(21 25 51 / 9%); }
+.material-picker { display: grid; gap: 15px; padding: 20px; }
+.material-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.material-options label { cursor: pointer; }
+.material-sample {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  height: 76px;
+  border-radius: 8px;
+  background: #d1dbff;
+  outline: 1px solid var(--line-strong);
+  outline-offset: -1px;
+}
+.material-sample::before, .material-sample::after {
+  content: "";
+  position: absolute;
+  width: 95%;
+  height: 80%;
+  left: -14%;
+  bottom: -22%;
+  border-radius: 50%;
+  background: #6668cc;
+  transform: rotate(-30deg);
+}
+.material-sample::after { left: 54%; bottom: 28%; background: #65bec6; transform: rotate(-50deg); }
+.material-sample i {
+  position: absolute;
+  z-index: 1;
+  inset: 13px 12px;
+  border: 1px solid rgb(255 255 255 / 70%);
+  border-radius: 5px;
+  background: var(--card);
+  box-shadow: 0 2px 5px #1a1d432a;
+}
+.material-sample i::before, .material-sample i::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 11px;
+  width: 32%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent-ink);
+}
+.material-sample i::after { top: 22px; width: 62%; height: 3px; background: var(--muted); opacity: .65; }
+.sample-mica i { background: color-mix(in srgb, var(--card) 65%, #bfc6ff); }
+.sample-acrylic i { background: color-mix(in srgb, var(--card) 51%, transparent); backdrop-filter: blur(6px); }
+.sample-transparent i { background: color-mix(in srgb, var(--card) 42%, transparent); }
+.material-name { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 10px; }
+.material-name input { width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; cursor: pointer; }
+.material-options label:hover .material-sample { outline-color: var(--accent-edge); }
+.material-options label:has(:checked) .material-sample { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+.material-options label:has(:checked) .material-name { color: var(--accent-ink); font-weight: 650; }
+.material-picker p { color: var(--muted); font-size: 13px; }
+.material-picker .material-notice { color: var(--late); }
+.material-picker .form-error { color: var(--bad); }
+.material-range { display: grid; align-items: center; gap: 12px; grid-template-columns: auto 1fr 40px; }
+.material-range input { padding: 0; margin: 0; cursor: pointer; }
+.material-range span { text-align: right; font-variant-numeric: tabular-nums; }
+.material-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  background: var(--surface);
+  border-radius: 0 0 12px 12px;
+  border-top: 1px solid var(--line);
+}
+.material-actions button { min-width: 86px; }
+@media (max-width: 450px) {
+  .material-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .material-sample { height: 65px; }
+}
+@media (forced-colors: active) {
+  .material-options label:has(:checked) .material-sample { outline-color: Highlight; }
+}
