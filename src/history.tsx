@@ -123,7 +123,9 @@ export function History({ days, setDays, today, revision, records, inspect, open
             {run.error && <p className="error-text">{run.error}</p>}
             {run.steps.length > 0 && <div className="run-table-scroll"><table className="run-table">
               <thead><tr><th>步骤</th><th>结果</th><th>阶段</th><th>退出码</th><th>尝试次数</th><th>耗时</th></tr></thead>
-              <tbody>{run.steps.map(step => <tr key={step.id}><td>{step.name}</td><td>{statusLabel[step.status]}</td>
+              <tbody>{run.steps.map(step => <tr key={step.id}><td>{step.name}
+                {step.launch_recovery && <small>（{step.launch_recovery.reason}，已自动补跑
+                  {step.launch_recovery.external_retry?.state === 'retried' && '，已按外部请求再次补跑'}）</small>}</td><td>{statusLabel[step.status]}</td>
                 <td>{phaseLabels[step.phase] ?? step.phase}</td><td>{step.exit_code ?? '—'}</td>
                 <td>{step.attempts}</td><td>{duration(step.duration_ms)}</td></tr>)}</tbody>
             </table></div>}

@@ -78,6 +78,10 @@ pub struct ScheduleConfig {
     pub manual_only: bool,
     #[serde(default)]
     pub allow_elevated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recover_launch_failures: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_external_retry: bool,
     pub enabled: bool,
     pub time_hhmm: String,
     pub weekdays: Vec<u8>,
@@ -89,6 +93,8 @@ impl Default for ScheduleConfig {
             enabled: false,
             manual_only: false,
             allow_elevated: false,
+            recover_launch_failures: false,
+            allow_external_retry: false,
             time_hhmm: "".into(),
             weekdays: vec![],
         }

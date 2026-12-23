@@ -288,6 +288,9 @@ export function Settings({ ref, section, config, save, pending, flash, theme, ch
               })}>{day}</button>
             })}
           </div><small>全部留空时每天运行。</small></div>
+          <ToggleRow label="启动失败后自动补跑" value={!!draft.schedule.recover_launch_failures}
+            hint="定时运行时，遇到明确的启动超时或更新后需重启，等其他游戏跑完再试一次。跳过账号、领奖、维护异常和已设置重试的步骤。"
+            change={recover_launch_failures => schedule({ recover_launch_failures })} />
           <ToggleRow label={elevationLabel} hint={elevationRisk} value={draft.schedule.allow_elevated}
             change={allow_elevated => schedule({ allow_elevated })} />
           <div className="wake-block">

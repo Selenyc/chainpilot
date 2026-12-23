@@ -22,6 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod recovery;
+mod retry_api;
+
 const LOG_LIMIT: usize = 1000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -70,6 +73,8 @@ pub struct StepRecord {
     pub phase: String,
     pub exit_code: Option<u32>,
     pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch_recovery: Option<recovery::LaunchRecovery>,
     pub duration_ms: u64,
     #[serde(default)]
     pub screenshot_path: Option<String>,
@@ -1121,15 +1126,81 @@ impl Engine {
                 Some(error)
             }
             Ok(mut session) => {
-                for (index, step) in steps.iter().enumerate() {
+                // Keep the original lease, desktop session and step order. Re-open only
+                // proven startup failures, once, before any trailing cleanup steps.
+                let retry_after = recovery::boundary(trigger, &config, &steps);
+                #[derive(Clone, Copy)]
+                enum Pass {
+                    Initial,
+                    Recovery(&'static str),
+                    External(DateTime<Utc>, DateTime<Utc>),
+                }
+                let mut queue: VecDeque<_> = (0..steps.len()).map(|i| (i, Pass::Initial)).collect();
+                let mut completed = 0;
+                while let Some((index, pass)) = queue.pop_front() {
                     if cancel.load(Ordering::Acquire) {
                         break;
                     }
+                    let mut step = steps[index].clone();
+                    let suffix = match pass {
+                        Pass::Initial => "",
+                        Pass::Recovery(reason) => {
+                            let Some(minutes) = recovery::budget(started_at, Utc::now()) else {
+                                log("warning", &format!("{}：补跑时间不足，已跳过", step.name));
+                                continue;
+                            };
+                            step.timeout_minutes = step.timeout_minutes.min(minutes);
+                            log(
+                                "info",
+                                &format!("{}：{}，重新启动助手补跑一次", step.name, reason),
+                            );
+                            ".recovery"
+                        }
+                        Pass::External(from, until) => {
+                            if let Some(active) = &mut self.state.lock().unwrap().active {
+                                active.current_step =
+                                    Some(format!("等待外部补跑请求 · {}", step.name));
+                                active.progress.step_id = Some(step.id.clone());
+                                active.progress.step_group = Some(step.group.clone());
+                                active.progress.completed = completed;
+                                active.progress.total = completed + 1 + queue.len();
+                            }
+                            (self.emit)(Event::Changed);
+                            log(
+                                "info",
+                                &format!("{} 自动补跑未通过，等待外部请求", step.name),
+                            );
+                            let external = retry_api::Context {
+                                paths: &self.paths,
+                                config: &config,
+                                run: &id,
+                                index,
+                                start: started_at,
+                                from,
+                                until,
+                                cancel: &cancel,
+                            };
+                            if !external
+                                .prepare(&mut step, &mut results[index], |text| log("info", text))
+                            {
+                                if let Some(active) = &mut self.state.lock().unwrap().active {
+                                    active.progress.total = completed + queue.len();
+                                }
+                                continue;
+                            }
+                            ".external_retry"
+                        }
+                    };
                     if let Some(active) = &mut self.state.lock().unwrap().active {
-                        active.current_step = Some(step.name.clone());
+                        active.current_step = Some(match pass {
+                            Pass::Initial => step.name.clone(),
+                            Pass::Recovery(_) => format!("自动补跑 · {}", step.name),
+                            Pass::External(..) => format!("外部请求补跑 · {}", step.name),
+                        });
                         active.progress.step_id = Some(step.id.clone());
                         active.progress.step_group = Some(step.group.clone());
-                        active.progress.completed = index;
+                        active.progress.completed = completed;
+                        active.progress.total = completed + 1 + queue.len();
                     }
                     (self.emit)(Event::Changed);
                     let capture = || {
@@ -1140,23 +1211,84 @@ impl Engine {
                         ) {
                             log("warning", &format!("清理过期截图失败：{error}"));
                         }
-                        artifacts::save_screenshot(&self.paths.screenshot_dir, &id, &step.id, index)
+                        artifacts::save_screenshot(
+                            &self.paths.screenshot_dir,
+                            &format!("{id}{suffix}"),
+                            &step.id,
+                            index,
+                        )
                     };
-                    let path = self.paths.log_dir.join(format!("{id}.step-{index}.log"));
-                    results.push(
-                        self.run_step(
-                            step,
-                            trigger == Trigger::Single,
-                            &cancel,
-                            &file,
-                            &path,
-                            (config.environment.capture_on_failure && step.capture_on_failure)
-                                .then_some(&capture),
-                        ),
+                    let path = self
+                        .paths
+                        .log_dir
+                        .join(format!("{id}.step-{index}{suffix}.log"));
+                    let attempt_started = Utc::now();
+                    let result = self.run_step(
+                        &step,
+                        trigger == Trigger::Single,
+                        &cancel,
+                        &file,
+                        &path,
+                        (config.environment.capture_on_failure && step.capture_on_failure)
+                            .then_some(&capture),
                     );
+                    completed += 1;
+                    if matches!(pass, Pass::External(..)) {
+                        recovery::merge_result(
+                            &step,
+                            &mut results[index],
+                            result,
+                            &self.paths.log_dir,
+                        );
+                        log(
+                            "info",
+                            &format!(
+                                "{} 外部请求补跑结果：{:?}",
+                                step.name, results[index].status
+                            ),
+                        );
+                        continue;
+                    }
+                    if let Pass::Recovery(reason) = pass {
+                        recovery::merge(
+                            &step,
+                            &mut results[index],
+                            result,
+                            reason,
+                            &self.paths.log_dir,
+                        );
+                        log(
+                            "info",
+                            &format!("{} 自动补跑结果：{:?}", step.name, results[index].status),
+                        );
+                        if config.schedule.allow_external_retry
+                            && retry_api::needed(&results[index])
+                        {
+                            // Process all first-line recoveries before any external retry.
+                            let position = queue
+                                .iter()
+                                .take_while(|(_, p)| !matches!(p, Pass::Initial))
+                                .count();
+                            queue.insert(
+                                position,
+                                (index, Pass::External(attempt_started, Utc::now())),
+                            );
+                        }
+                        continue;
+                    }
+                    results.push(result);
+                    if retry_after == Some(index) && !cancel.load(Ordering::Acquire) {
+                        for (i, reason) in
+                            recovery::candidates(&steps, &results, &self.paths.log_dir)
+                                .into_iter()
+                                .rev()
+                        {
+                            queue.push_front((i, Pass::Recovery(reason)));
+                        }
+                    }
                 }
                 if let Some(session) = &mut session {
-                    self.finish_steps(results.len());
+                    self.finish_steps(completed);
                     session.restore();
                 }
                 None
@@ -1231,7 +1363,19 @@ impl Engine {
                 active.current_step = None;
                 active.progress.step_id = None;
                 active.progress.step_group = None;
-                active.progress.completed = record.steps.len();
+                active.progress.completed = record
+                    .steps
+                    .iter()
+                    .map(|s| {
+                        1 + usize::from(s.launch_recovery.is_some())
+                            + usize::from(
+                                s.launch_recovery
+                                    .as_ref()
+                                    .and_then(|r| r.external_retry.as_ref())
+                                    .is_some_and(retry_api::Outcome::retried),
+                            )
+                    })
+                    .sum();
             }
             (record, pending, written)
         };
@@ -1522,6 +1666,7 @@ impl Engine {
             exit_code: result.exit_code,
             phase: phase.into(),
             attempts,
+            launch_recovery: None,
             duration_ms: elapsed_ms(start),
             screenshot_path: captured.into_inner().flatten(),
             step_log_path: step_file.map(|_| path.to_string_lossy().into_owned()),
@@ -1615,6 +1760,7 @@ mod tests {
                 phase: "main".into(),
                 exit_code: Some(0),
                 attempts: 1,
+                launch_recovery: None,
                 duration_ms: 1,
                 screenshot_path: None,
                 step_log_path: None,
@@ -2050,6 +2196,113 @@ mod tests {
             .logs
             .iter()
             .any(|line| line.message == "已取消收尾动作"));
+    }
+
+    #[test]
+    fn scheduled_recovery_uses_the_current_lease_and_runs_before_cleanup_once() {
+        let (dir, mut engine) = engine();
+        let root = dir.path();
+        // Simulate the two adapters from an isolated directory. No desktop,
+        // Windows registration, game installation or actual privilege change.
+        let fixture = root.join("fixture.rs");
+        fs::write(
+            &fixture,
+            r#"
+use std::{env,fs,io::Write,path::Path};
+fn main() {
+    let zzz = env::args().nth(1).as_deref() == Some("-o");
+    let mark = if zzz { "zzz" } else { "nte" };
+    let mut file = fs::OpenOptions::new().append(true).create(true).open("order").unwrap();
+    writeln!(file, "{}", mark).unwrap();
+    if zzz && Path::new("other").exists() {
+        println!("指令[ 一条龙 ] 执行成功 返回状态 全部结束");
+    } else if zzz {
+        println!("指令[ 进入游戏 ] 执行失败 返回状态 执行超时");
+        println!("指令[ 一条龙 ] 执行失败 返回状态 执行超时");
+    } else {
+        println!("[异环] 第 1 次运行失败：卡在登录界面进不去（ok 点了 60 次进入游戏）");
+        println!("[异环] 结束：失败，总用时 4.2 分钟");
+        std::process::exit(1);
+    }
+}"#,
+        )
+        .unwrap();
+        let zzz = root.join("OneDragon-Launcher.exe");
+        let nte = root.join("ok-nte-daily.exe");
+        assert!(std::process::Command::new("rustc")
+            .arg(&fixture)
+            .arg("-o")
+            .arg(&zzz)
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        fs::copy(&zzz, &nte).unwrap();
+        let mut a = step("03-zzz", "");
+        a.command = zzz.to_string_lossy().into_owned();
+        a.args = vec!["-o".into(), "-c".into()];
+        let mut b = step("07-nte", "");
+        b.command = nte.to_string_lossy().into_owned();
+        b.args = vec![
+            "-I".into(),
+            root.join("automation/daily_retry.py")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        Arc::get_mut(&mut engine).unwrap().standard = false;
+        let now = scheduler::beijing_now();
+        arm(&engine, now);
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.config.schedule.allow_elevated = true;
+            state.config.schedule.recover_launch_failures = true;
+            state.config.steps = vec![
+                a,
+                b,
+                step("08-bh3", "echo other>other & echo other>>order"),
+                step("09-finish", "echo finish>>order"),
+            ];
+        }
+        write_json(&root.join("config.json"), &engine.snapshot().config).unwrap();
+        let lease = crate::setup::run_lock(root).unwrap();
+        assert!(!engine.tick(now));
+        drop(lease);
+        assert!(engine.tick(now));
+        wait(&engine, || !engine.busy());
+        assert!(!engine.tick(now));
+        let runs: Vec<RunRecord> = load_json(&root.join("history.json"), |_| Ok(())).unwrap();
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        let order = fs::read_to_string(root.join("order")).unwrap();
+        assert_eq!(
+            order.lines().map(str::trim).collect::<Vec<_>>(),
+            ["zzz", "nte", "other", "zzz", "nte", "finish"]
+        );
+        assert_eq!(run.status, Status::Failed);
+        assert_eq!((run.succeeded, run.failed, run.steps.len()), (3, 1, 4));
+        assert_eq!(run.steps[0].status, Status::Succeeded);
+        assert_eq!(run.steps[1].status, Status::Failed);
+        for (i, result) in run.steps.iter().enumerate() {
+            assert_eq!(result.attempts, if i < 2 { 2 } else { 1 });
+            assert_eq!(result.launch_recovery.is_some(), i < 2);
+        }
+        let first = serde_json::to_value(&run.steps[0]).unwrap();
+        assert_eq!(first["launch_recovery"]["initial_status"], "warning");
+        assert_ne!(
+            first["launch_recovery"]["initial_log_path"],
+            first["step_log_path"]
+        );
+        assert!(fs::read_to_string(
+            first["launch_recovery"]["initial_log_path"]
+                .as_str()
+                .unwrap()
+        )
+        .unwrap()
+        .contains("执行超时"));
+        assert!(fs::read_to_string(first["step_log_path"].as_str().unwrap())
+            .unwrap()
+            .contains("执行成功"));
+        assert!(crate::setup::run_lock(root).is_ok());
     }
 
     #[test]

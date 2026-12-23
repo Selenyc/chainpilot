@@ -37,7 +37,7 @@ export interface NotificationConfig {
 
 export interface Config {
   steps: Step[]
-  schedule: { manual_only: boolean; enabled: boolean; allow_elevated: boolean; time_hhmm: string; weekdays: number[] }
+  schedule: { manual_only: boolean; enabled: boolean; allow_elevated: boolean; recover_launch_failures?: boolean; allow_external_retry?: boolean; time_hhmm: string; weekdays: number[] }
   post_action: { action: Action; countdown_secs: number }
   notification: NotificationConfig
   autostart: boolean
@@ -62,6 +62,10 @@ export interface StepRecord {
   phase: 'pre' | 'main' | 'post'
   exit_code: number | null
   attempts: number
+  launch_recovery?: {
+    reason: string; initial_status: RunStatus; initial_exit_code: number | null; initial_log_path: string | null
+    external_retry?: { ticket: string; state: 'retried' | 'skipped' | 'unavailable' | 'expired' | 'blocked' | 'cancelled' }
+  }
   duration_ms: number
   screenshot_path: string | null
   step_log_path: string | null
