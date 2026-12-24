@@ -1924,8 +1924,17 @@ mod tests {
     fn retry_detects_business_failure_and_only_counts_the_last_attempt() {
         let (dir, mut engine) = engine();
         Arc::get_mut(&mut engine).unwrap().standard = false;
-        let mut game = step("08-bh3", "if exist flag exit /b 0");
-        game.args[2] = "if not exist flag (echo [ERROR] 任务失败: daily & echo once>flag)".into();
+        // cmd's echo can replace Chinese text with '?' on non-Chinese Windows.
+        // Pipe the UTF-8 fixture unchanged so the first attempt logs a real failure.
+        fs::write(
+            dir.path().join("failure.txt"),
+            "[ERROR] 任务失败: daily\r\n",
+        )
+        .unwrap();
+        let mut game = step(
+            "08-bh3",
+            "if not exist flag (type failure.txt & echo once>flag)",
+        );
         game.retry_count = 1;
         engine.state.lock().unwrap().config.steps = vec![game];
         engine.start(Trigger::Manual, None).unwrap();
