@@ -22,6 +22,7 @@ async function fixture(t, mode = '') {
             id: steps[index].id, status, duration_ms: 1500, exit_code: 0, error: '原因 ' + index,
           }))
           state.config.steps = steps
+          if (mode === 'admin') steps[1].needs_admin = true
           state.config.post_action = { action: 'lock', countdown_secs: 30 }
           state.latest_step_runs = [{ id: 'latest', started_at: new Date().toISOString(), steps: results }]
           window.data = state
@@ -34,8 +35,10 @@ async function fixture(t, mode = '') {
         if (mode === 'missing') health.missing = [3]
         return health
       }
-      if (['start_run', 'manual_access', 'run_once'].includes(command)) {
+      if (['start_run', 'manual_access', 'run_once', 'abort_run', 'cancel_post_action'].includes(command)) {
         window.commands.push([command, args])
+        if (command === 'run_once' && window.cancelAuthorization) throw Error('已取消 Windows 授权，可稍后重试')
+        if (command === 'run_once' && window.delayWorker) await new Promise(resolve => { window.finishWorker = resolve })
         return command === 'manual_access' && mode === 'admin' ? 'mock-confirmation' : null
       }
       return invoke(command, args)
@@ -91,20 +94,64 @@ test('group filters also guard manual and resume without changing direct single 
   ])
 })
 
-test('the native permission prompt is still required after reviewing all unfinished steps', async t => {
+test('reviewed unfinished steps go straight to Windows authorization without another app dialog', async t => {
   const page = await fixture(t, 'admin')
   await button(page, '未完成').click()
   await button(page, '继续未完成').click()
   assert.equal(await review(page).getByText('筛选外').count(), 0)
   await confirm(page)
-  await page.getByRole('dialog', { name: '允许这次运行吗？' }).waitFor()
-  await page.keyboard.press('Escape')
-  assert.deepEqual(await actions(page), [['manual_access', { trigger: 'unfinished', stepId: null }]])
+  await page.waitForFunction(() => commands.length === 2)
+  assert.deepEqual(await actions(page), [
+    ['manual_access', { trigger: 'unfinished', stepId: null }],
+    ['run_once', { trigger: 'unfinished', stepId: null, confirmed: 'mock-confirmation' }],
+  ])
+  assert.equal(await page.getByRole('dialog').count(), 0)
+})
+
+test('unfiltered manual, unfinished, single, resume and tray dispatch each authorize exactly once', async t => {
+  const page = await fixture(t, 'admin')
+  await button(page, '一键运行全部').click()
   await button(page, '继续未完成').click()
-  await confirm(page)
-  await button(page, '授权并立即运行').click()
-  assert.deepEqual((await actions(page)).at(-1), ['run_once', { trigger: 'unfinished', stepId: null, confirmed: 'mock-confirmation' }])
-  assert.equal((await actions(page)).length, 3)
+  await button(page, '试跑 步骤 1').click()
+  await button(page, '展开 步骤 2 的详情').click()
+  await button(page, '从此续跑').click()
+  await page.waitForFunction(() => commands.length === 8)
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'chainpilot:manual' }))
+  await page.waitForFunction(() => commands.length === 10)
+  const expected = [['manual', null], ['unfinished', null], ['single', '1'], ['resume', '2'], ['manual', null]]
+  assert.deepEqual(await actions(page), expected.flatMap(([trigger, stepId]) => [
+    ['manual_access', { trigger, stepId }], ['run_once', { trigger, stepId, confirmed: 'mock-confirmation' }],
+  ]))
+  assert.equal(await page.getByRole('dialog').count(), 0)
+})
+
+test('cancelling Windows authorization reports once without a modal or automatic retry', async t => {
+  const page = await fixture(t, 'admin')
+  await page.evaluate(() => { window.cancelAuthorization = true })
+  await button(page, '继续未完成').click()
+  await page.getByRole('alert').filter({ hasText: '已取消 Windows 授权' }).waitFor()
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  assert.deepEqual((await actions(page)).map(([cmd]) => cmd), ['manual_access', 'run_once'])
+  await page.evaluate(() => { window.cancelAuthorization = false })
+  await button(page, '继续未完成').click()
+  await page.waitForFunction(() => commands.length === 4)
+  assert.equal(await page.getByText(/已取消 Windows 授权/).count(), 0)
+})
+
+test('waiting for Windows blocks duplicate runs while leaving stop and countdown controls usable', async t => {
+  const page = await fixture(t, 'admin')
+  await page.evaluate(() => { window.delayWorker = true })
+  await button(page, '继续未完成').click()
+  await page.waitForFunction(() => !!window.finishWorker)
+  assert.ok(await button(page, '一键运行全部').isDisabled())
+  await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'chainpilot:manual' }))
+  await page.evaluate(() => { data.running = true; return update() })
+  await button(page, '中止运行').click()
+  await page.evaluate(() => { data.countdown = { action: 'lock', deadline_ms: Date.now() + 30000 }; return update() })
+  await button(page, '取消收尾动作').click()
+  await page.evaluate(() => { data.running = false; data.countdown = null; finishWorker() })
+  await button(page, '继续未完成').waitFor()
+  assert.deepEqual((await actions(page)).map(([cmd]) => cmd), ['manual_access', 'run_once', 'abort_run', 'cancel_post_action'])
 })
 
 test('a changed selection or unavailable snapshot at confirmation is never executed', async t => {

@@ -15,7 +15,7 @@ import type { StepEditorHandle } from './pipeline.tsx'
 import { Guide } from './guide.tsx'
 import { Settings } from './settings.tsx'
 import type { SettingsHandle } from './settings.tsx'
-import { Dialog, Empty, errorText, Icon, IconButton } from './ui.tsx'
+import { Empty, errorText, Icon, IconButton } from './ui.tsx'
 import appIcon from './brand.svg?inline'
 import { version } from '../package.json'
 import './style.css'
@@ -74,7 +74,6 @@ function applyTheme(theme: Theme) {
 
 function App() {
   const [frameTarget, setFrameTarget] = useState<HTMLDialogElement | null>(null)
-  const [adminPrompt, setAdminPrompt] = useState<{ trigger: Parameters<Run>[0]; stepId: string | null; confirmed: string; error?: string } | null>(null)
   const [destination, setDestination] = useState<{ page: number; step?: string } | null>(null)
   const settings = useRef<SettingsHandle>(null)
   const stepEditor = useRef<StepEditorHandle>(null)
@@ -100,7 +99,8 @@ function App() {
   const [state, setState] = useState<Snapshot | null>(null)
   const [logs, setLogs] = useState<LogLine[]>([])
   const [evidence, setEvidence] = useState<{ cell: MatrixCell; name: string } | null>(null)
-  const [pending, setPending] = useState(false)
+  const [requestPending, setRequestPending] = useState(false)
+  const [manualWorker, setManualWorker] = useState(false)
   const [message, setMessage] = useState<{ text: string; kind: 'error' | 'ok' } | null>(null)
   const [now, setNow] = useState(Date.now)
   const [themeOverride, setThemeOverride] = useState<Theme | null>(null)
@@ -168,6 +168,7 @@ function App() {
   }, [report])
 
   const active = Boolean(state?.running || state?.countdown)
+  const pending = requestPending || (manualWorker && !active)
   useEffect(() => {
     const tick = () => setNow(Date.now())
     tick()
@@ -191,11 +192,11 @@ function App() {
     }
     const done = Promise.resolve().then(work)
     requestBusy.current = { done, autosave }
-    if (!autosave) setPending(true)
+    if (!autosave) setRequestPending(true)
     try { await done }
     finally {
       requestBusy.current = null
-      if (!autosave) setPending(false)
+      if (!autosave) setRequestPending(false)
     }
   }
 
@@ -233,6 +234,8 @@ function App() {
   }
 
   const run: Run = (trigger, stepId, reviewed) => perform(async () => {
+    if (manualWorker || active) return
+    setMessage(null)
     if (reviewed && trigger !== 'single') {
       const fresh = await runtime.current?.refresh().catch(() => null)
       if (!fresh || fresh.running || fresh.countdown || fresh.stopping) {
@@ -245,10 +248,19 @@ function App() {
       }
     }
     const request = { trigger, stepId: stepId ?? null }
-    const marked = state?.config.steps.find(s => s.id === stepId)?.needs_admin
+    const target = state?.config.steps.find(s => s.id === stepId)
+    const marked = target?.needs_admin || (target?.enabled && target.retry_count > 0 &&
+      ['01-prepare', '09-finish'].every(id => state?.config.steps.some(s => s.enabled && s.id === id)))
     const confirmed = trigger === 'single' && (!marked || state?.is_elevated) ? null : await call('manual_access', request)
     if (confirmed) {
-      setAdminPrompt({ ...request, confirmed })
+      // Windows prompts for this exact request. The worker stays alive until
+      // completion, so release the dispatch lock for stop and countdown controls.
+      navigate('today')
+      setManualWorker(true)
+      void call('run_once', { ...request, confirmed }).catch(report).finally(() => {
+        setManualWorker(false)
+        runtime.current?.sync()
+      })
       return
     }
     await call('start_run', request)
@@ -258,18 +270,6 @@ function App() {
   })
   trayRun.current = run
 
-  // The worker lives until the chain finishes. Keep stop and cancel-countdown usable.
-  const authorizing = useRef(false)
-  async function runConfirmed() {
-    if (!adminPrompt || authorizing.current) return
-    authorizing.current = true
-    const { trigger, stepId, confirmed } = adminPrompt
-    setAdminPrompt(null)
-    navigate('today')
-    try { await call('run_once', { trigger, stepId, confirmed }) }
-    catch (error) { setAdminPrompt({ trigger, stepId, confirmed, error: errorText(error) }) }
-    finally { authorizing.current = false; runtime.current?.sync() }
-  }
   const inspect = (cell: MatrixCell, name: string) => setEvidence({ cell, name })
   const today = beijingDateKey(new Date(now))
   const countdown = state?.countdown
@@ -336,17 +336,6 @@ function App() {
           {!!connection.events.length && <p>{connection.events.join('、')}暂时无法实时更新，正在重新连接。</p>}</div>
         {retry}
       </div>}
-      {adminPrompt && state && <Dialog title={adminPrompt.error ? '本次运行未完成' : '允许这次运行吗？'} close={() => setAdminPrompt(null)}>
-        <div className="dialog-content">
-          {adminPrompt.error && <p role="alert">{adminPrompt.error}</p>}
-          <p>{{ manual: '运行全部已启用的游戏', unfinished: '只运行今天还没完成的游戏', resume: '从所选游戏继续运行', single: '只试跑选中的一个任务' }[adminPrompt.trigger]}。在 Windows 弹窗中选「是」后会直接开始，无需重启。</p>
-          <p>本次所选程序、脚本和清理操作都会使用管理员权限。{adminPrompt.trigger !== 'single' && state.config.post_action.action !== 'none' && '全部成功后将' + actionLabel[state.config.post_action.action] + '。'}定时设置不会改变。</p>
-          <div className="actions"><button onClick={() => setAdminPrompt(null)}>取消</button>
-            {adminPrompt.error && !adminPrompt.error.includes('已取消') ?
-              <button className="primary" onClick={() => { setAdminPrompt(null); openGuide() }}>检查游戏和设置</button> :
-              <button className="primary" disabled={pending || active} onClick={() => void runConfirmed()}>{adminPrompt.error ? '重新授权并运行' : '授权并立即运行'}</button>}</div>
-        </div>
-      </Dialog>}
       {state && page === 'guide' && <Guide state={state} pending={pending} save={save}
         destination={destination} refreshState={refresh} abort={() => perform(() => call('abort_run'))}
         run={run} home={() => { setPage('today'); pageScroller().scrollTo(0, 0) }}

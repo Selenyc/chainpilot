@@ -601,14 +601,32 @@ impl Engine {
         if steps.is_empty() {
             return Err("没有可运行的已启用步骤".into());
         }
+        // Partial game runs share the same environment as the daily chain.
+        // Only expand an enabled game with retries and an explicit pair of hooks.
+        let mut steps = steps;
+        if matches!(
+            trigger,
+            Trigger::Single | Trigger::Resume | Trigger::Unfinished
+        ) && steps
+            .iter()
+            .any(|s| s.enabled && s.retry_count > 0 && crate::setup::game_id(s).is_some())
+        {
+            let hook = |id: &str| config.steps.iter().find(|s| s.enabled && s.id == id);
+            if let (Some(before), Some(after)) = (hook("01-prepare"), hook("09-finish")) {
+                steps.retain(|s| s.id != before.id && s.id != after.id);
+                steps.insert(0, before.clone());
+                steps.push(after.clone());
+            }
+        }
         Ok(steps)
     }
 
     pub fn needs_admin(&self, trigger: Trigger, id: Option<&str>) -> Result<bool> {
         let state = self.state.lock().unwrap();
+        let selected = Self::selected(&state, trigger, id)?;
         Ok(self.standard
-            && Self::selected(&state, trigger, id)?.iter().any(|step| {
-                if trigger == Trigger::Single {
+            && selected.iter().any(|step| {
+                if trigger == Trigger::Single && selected.len() == 1 {
                     step.needs_admin && !crate::setup::trial_allowed(step)
                 } else {
                     crate::setup::interactive(step)
@@ -821,7 +839,7 @@ impl Engine {
         }
         let config = state.config.clone();
         let steps = Self::selected(state, trigger, id)?;
-        if trigger != Trigger::Single
+        if (trigger != Trigger::Single || steps.len() > 1)
             && steps.iter().any(crate::setup::interactive)
             && self.standard
         {
@@ -1115,7 +1133,8 @@ impl Engine {
             &format!("启动任务链，共 {} 步", steps.len()),
         );
         let log = |level: &str, message: &str| self.log(Some(&file), level, None, message);
-        let environment = if trigger == Trigger::Single || cancel.load(Ordering::Acquire) {
+        let isolated = trigger == Trigger::Single && steps.len() == 1;
+        let environment = if isolated || cancel.load(Ordering::Acquire) {
             Ok(None)
         } else {
             EnvironmentSession::enter(&config.environment, &log).map(Some)
@@ -1137,8 +1156,15 @@ impl Engine {
                 }
                 let mut queue: VecDeque<_> = (0..steps.len()).map(|i| (i, Pass::Initial)).collect();
                 let mut completed = 0;
+                let finish_cancel = AtomicBool::new(false);
+                let paired = steps.first().is_some_and(|s| s.id == "01-prepare")
+                    && steps.last().is_some_and(|s| s.id == "09-finish");
                 while let Some((index, pass)) = queue.pop_front() {
-                    if cancel.load(Ordering::Acquire) {
+                    let finishing = paired && completed > 0 && index + 1 == steps.len();
+                    if cancel.load(Ordering::Acquire) && !finishing {
+                        if paired && completed > 0 {
+                            continue;
+                        }
                         break;
                     }
                     let mut step = steps[index].clone();
@@ -1225,8 +1251,8 @@ impl Engine {
                     let attempt_started = Utc::now();
                     let result = self.run_step(
                         &step,
-                        trigger == Trigger::Single,
-                        &cancel,
+                        isolated,
+                        if finishing { &finish_cancel } else { &cancel },
                         &file,
                         &path,
                         (config.environment.capture_on_failure && step.capture_on_failure)
@@ -1620,6 +1646,19 @@ impl Engine {
                     "主",
                     attempt == step.retry_count,
                 );
+                // Some helpers report failure in their log while exiting with zero.
+                if result.status == Status::Succeeded
+                    && attempt < step.retry_count
+                    && step_file.is_some()
+                    && crate::setup::game_id(step).is_some()
+                {
+                    if let Some(hint) =
+                        crate::setup::diagnostics::warning(&self.paths.log_dir, path)
+                    {
+                        log("warning", hint);
+                        result.status = Status::Warning;
+                    }
+                }
                 if matches!(result.status, Status::Succeeded | Status::Aborted)
                     || attempt == step.retry_count
                 {
@@ -1789,6 +1828,112 @@ mod tests {
             Status::Succeeded
         );
         assert_eq!(snapshot.latest_step_runs[1].steps[0].id, "rare");
+    }
+
+    #[test]
+    fn game_retries_share_one_environment_and_do_not_repeat_other_games() {
+        for trigger in [
+            Trigger::Single,
+            Trigger::Resume,
+            Trigger::Unfinished,
+            Trigger::Schedule,
+        ] {
+            let (dir, mut engine) = engine();
+            Arc::get_mut(&mut engine).unwrap().standard = false;
+            let mut game = step("04-genshin-small", "echo game>>order & exit /b 1");
+            game.name = "原神 · 小号".into();
+            game.retry_count = 1;
+            engine.state.lock().unwrap().config.steps = vec![
+                step("01-prepare", "echo prepare>>order"),
+                step("03-zzz", "echo other>>order"),
+                game,
+                step("09-finish", "echo finish>>order"),
+            ];
+            if trigger == Trigger::Schedule {
+                arm(&engine, scheduler::beijing_now());
+                let mut state = engine.state.lock().unwrap();
+                state.config.schedule.allow_elevated = true;
+                state.config.schedule.recover_launch_failures = true;
+                state.config.schedule.allow_external_retry = true;
+                write_json(&engine.paths.config_dir.join("config.json"), &state.config).unwrap();
+            }
+            let partial = matches!(trigger, Trigger::Single | Trigger::Resume);
+            engine
+                .start(trigger, partial.then(|| "04-genshin-small".into()))
+                .unwrap();
+            wait(&engine, || !engine.busy());
+            let order = fs::read_to_string(dir.path().join("order")).unwrap();
+            let mut expected = vec!["prepare", "game", "game", "finish"];
+            if !partial {
+                expected.insert(1, "other");
+            }
+            assert_eq!(order.lines().map(str::trim).collect::<Vec<_>>(), expected);
+            let snap = engine.snapshot();
+            assert_eq!(snap.history[0].failed, 1);
+            assert_eq!(
+                snap.history[0]
+                    .steps
+                    .iter()
+                    .find(|s| s.id == "04-genshin-small")
+                    .unwrap()
+                    .attempts,
+                2
+            );
+        }
+    }
+
+    #[test]
+    fn abort_during_retry_wait_skips_other_games_and_runs_cleanup_once() {
+        let (dir, mut engine) = engine();
+        Arc::get_mut(&mut engine).unwrap().standard = false;
+        let mut game = step("03-zzz", "echo game>>order & exit /b 1");
+        game.retry_count = 1;
+        game.retry_delay_secs = 60;
+        engine.state.lock().unwrap().config.steps = vec![
+            step("01-prepare", "echo prepare>>order"),
+            game,
+            step("08-bh3", "echo other>>order"),
+            step("09-finish", "echo finish>>order"),
+        ];
+        engine
+            .start(Trigger::Resume, Some("03-zzz".into()))
+            .unwrap();
+        wait(&engine, || {
+            engine
+                .snapshot()
+                .logs
+                .iter()
+                .any(|line| line.message.contains("准备第 2 次尝试"))
+        });
+        engine.abort();
+        wait(&engine, || !engine.busy());
+        let order = fs::read_to_string(dir.path().join("order")).unwrap();
+        assert_eq!(
+            order.lines().map(str::trim).collect::<Vec<_>>(),
+            ["prepare", "game", "finish"]
+        );
+        let snap = engine.snapshot();
+        let run = &snap.history[0];
+        assert_eq!(run.status, Status::Aborted);
+        assert_eq!(run.steps[1].attempts, 1);
+        assert_eq!(run.steps[2].id, "09-finish");
+        assert_eq!(run.steps[2].status, Status::Succeeded);
+    }
+
+    #[test]
+    fn retry_detects_business_failure_and_only_counts_the_last_attempt() {
+        let (dir, mut engine) = engine();
+        Arc::get_mut(&mut engine).unwrap().standard = false;
+        let mut game = step("08-bh3", "if exist flag exit /b 0");
+        game.args[2] = "if not exist flag (echo [ERROR] 任务失败: daily & echo once>flag)".into();
+        game.retry_count = 1;
+        engine.state.lock().unwrap().config.steps = vec![game];
+        engine.start(Trigger::Manual, None).unwrap();
+        wait(&engine, || !engine.busy());
+        assert!(dir.path().join("flag").is_file());
+        let snap = engine.snapshot();
+        assert_eq!(snap.history[0].steps[0].attempts, 2);
+        assert_eq!(snap.history[0].status, Status::Succeeded);
     }
 
     #[test]
