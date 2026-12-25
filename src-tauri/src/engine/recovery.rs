@@ -159,6 +159,13 @@ fn blocked(text: &str) -> bool {
     .any(|s| text.contains(s))
 }
 
+fn daily_args_match(args: &[String]) -> bool {
+    (args.len() == 2 || (args.len() == 3 && args[2] == "--chain-once"))
+        && args[0] == "-I"
+        && Path::new(&args[1]).is_absolute()
+        && Path::new(&args[1]).ends_with("automation/daily_retry.py")
+}
+
 fn adapter(step: &StepConfig) -> Option<&'static str> {
     let command = Path::new(&step.command);
     if !command.is_absolute()
@@ -177,10 +184,7 @@ fn adapter(step: &StepConfig) -> Option<&'static str> {
         ("zzz", "onedragon-launcher.exe") if args == &["-o", "-c"] => Some(game),
         ("starrail", "m7a.exe") if args == &["main", "--after-finish", "Exit"] => Some(game),
         ("ww", "ok-ww-daily.exe") | ("nte", "ok-nte-daily.exe")
-            if args.len() == 2
-                && args[0] == "-I"
-                && Path::new(&args[1]).is_absolute()
-                && Path::new(&args[1]).ends_with("automation/daily_retry.py") =>
+            if daily_args_match(args) =>
         {
             Some(game)
         }
@@ -434,6 +438,12 @@ mod tests {
         step.args.push("extra".into());
         assert!(reason(&step, &record, dir.path()).is_none());
         step.args.pop();
+        let chain_once = vec![
+            "-I".into(),
+            "C:/fixture/automation/daily_retry.py".into(),
+            "--chain-once".into(),
+        ];
+        assert!(daily_args_match(&chain_once));
         record.status = Status::Aborted;
         assert!(reason(&step, &record, dir.path()).is_none());
         record.status = Status::Succeeded;

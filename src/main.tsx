@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { connect } from './connection.ts'
 import type { ConnectionIssue } from './connection.ts'
 import { call } from './api.ts'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Dashboard } from './dashboard.tsx'
 import type { Run } from './dashboard.tsx'
 import { EvidenceDrawer, History } from './history.tsx'
@@ -167,6 +169,20 @@ function App() {
     }
   }, [report])
 
+  useEffect(() => {
+    let active = true
+    let stop: (() => void) | undefined
+    void listen('chainpilot:close-requested', () => {
+      if (!active) return
+      if (settings.current) {
+        settings.current.leave(() => { void getCurrentWindow().hide() })
+      } else {
+        void getCurrentWindow().hide()
+      }
+    }).then(unlisten => { if (active) stop = unlisten; else unlisten() })
+    return () => { active = false; stop?.() }
+  }, [])
+
   const active = Boolean(state?.running || state?.countdown)
   const pending = requestPending || (manualWorker && !active)
   useEffect(() => {
@@ -234,6 +250,9 @@ function App() {
   }
 
   const run: Run = (trigger, stepId, reviewed) => perform(async () => {
+    if (settings.current) {
+      await new Promise<void>(resolve => settings.current!.leave(resolve))
+    }
     if (manualWorker || active) return
     setMessage(null)
     if (reviewed && trigger !== 'single') {

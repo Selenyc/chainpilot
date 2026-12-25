@@ -311,7 +311,29 @@ impl Paths {
     }
 
     pub fn load_config(&self) -> Result<Config> {
-        load_json(&self.config_dir.join("config.json"), Config::validate)
+        let path = self.config_dir.join("config.json");
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
+            Err(err) => return Err(format!("读取 config.json 失败：{err}")),
+        };
+        let parsed = serde_json::from_slice::<Config>(&bytes)
+            .map_err(|err| format!("config.json 解析失败：{err}"))
+            .and_then(|config| {
+                config
+                    .validate()
+                    .map(|_| config)
+                    .map_err(|err| format!("config.json 校验失败：{err}"))
+            });
+        match parsed {
+            Ok(config) => Ok(config),
+            Err(error) => {
+                let corrupt = path.with_file_name("config.json.corrupt");
+                fs::copy(&path, &corrupt)
+                    .map_err(|copy| format!("{error}。备份损坏配置失败：{copy}"))?;
+                Err(format!("{error}。原文件已保留，备份为 {}", corrupt.display()))
+            }
+        }
     }
 }
 

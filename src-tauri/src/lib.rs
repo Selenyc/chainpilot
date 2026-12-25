@@ -463,12 +463,18 @@ fn companion_wake(paths: Paths) -> Result<()> {
         } else if start.elapsed() >= Duration::from_secs(125) {
             break;
         }
-        if let Some(slot) = pending.filter(|_| setup::run_lock(&paths.config_dir).is_ok()) {
+        if let Some(slot) = pending {
             let engine = Engine::new(paths.clone(), |_| {})?;
             if engine.tick(slot) {
                 return engine.wait_for_companion_run();
             }
-            break;
+            let consumed = std::fs::read(paths.config_dir.join("schedule-state.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Option<chrono::NaiveDate>>(&bytes).ok())
+                .flatten();
+            if consumed == Some(slot.date_naive()) {
+                break;
+            }
         }
         thread::sleep(Duration::from_secs(1));
     }
@@ -640,7 +646,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                let _ = window.emit("chainpilot:close-requested", ());
             }
         })
         .invoke_handler(tauri::generate_handler![

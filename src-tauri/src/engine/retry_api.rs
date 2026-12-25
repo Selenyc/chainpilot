@@ -19,6 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 const VERSION: u8 = 1;
 const ACCEPT: Duration = Duration::from_secs(15);
 const LIMIT: u64 = 210;
+const CLOCK_SKEW_TOLERANCE_SECS: i64 = 5;
 
 #[derive(Serialize)]
 struct Offer<'a> {
@@ -112,7 +113,18 @@ fn exchange(
 ) -> Result<(), State> {
     let message = dir.join("retry-offer.json");
     let response = dir.join(format!("retry-response-{}.json", offer.ticket));
-    if response.exists() || write_json(&message, offer).is_err() {
+    if response.exists() {
+        return Err(State::Unavailable);
+    }
+    let mut written = false;
+    for _ in 0..4 {
+        if write_json(&message, offer).is_ok() {
+            written = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    if !written {
         return Err(State::Unavailable);
     }
     let start = Instant::now();
@@ -121,7 +133,8 @@ fn exchange(
         if cancel.load(Ordering::Acquire) {
             break Err(State::Cancelled);
         }
-        if Utc::now().timestamp() >= offer.expires || start.elapsed() >= Duration::from_secs(LIMIT)
+        if Utc::now().timestamp() > offer.expires + CLOCK_SKEW_TOLERANCE_SECS
+            || start.elapsed() >= Duration::from_secs(LIMIT)
         {
             break Err(State::Expired);
         }
@@ -264,7 +277,7 @@ impl Context<'_> {
             return Err(State::Blocked);
         }
         let at = Utc::now();
-        if at.timestamp() >= offer.expires {
+        if at.timestamp() > offer.expires + CLOCK_SKEW_TOLERANCE_SECS {
             return Err(State::Expired);
         }
         recovery::budget(self.start, at).ok_or(State::Expired)

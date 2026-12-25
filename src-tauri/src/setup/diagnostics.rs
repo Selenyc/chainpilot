@@ -101,6 +101,10 @@ pub fn warning(root: &Path, path: &Path) -> Option<&'static str> {
     business_failure(last).map(|(_, hint)| hint)
 }
 
+pub fn warning_is_retryable(hint: &str) -> bool {
+    !hint.contains("每日奖励未领取")
+}
+
 fn log_hint(log: &str) -> Option<Hint> {
     if log.contains("accessdenied")
         || log.contains("access denied")
@@ -148,6 +152,9 @@ fn log_hint(log: &str) -> Option<Hint> {
 
 fn classify(s: &StepRecord, root: &Path) -> (&'static str, &'static str) {
     let mut log = tail(root, s.step_log_path.as_deref()).unwrap_or_default();
+    if let Some((_, last)) = log.rsplit_once("] 执行主命令\n") {
+        log = last.to_owned();
+    }
     // An early Windows launch failure may have no step log.
     if let Some(error) = &s.error {
         log.push('\n');
@@ -327,5 +334,25 @@ mod tests {
             warning(dir.path(), &path),
             Some("助手任务执行超时。请核对登录窗口和游戏内未完成的任务。")
         );
+    }
+
+    #[test]
+    fn warning_retry_policy_and_classify_use_the_last_attempt() {
+        assert!(!warning_is_retryable("每日奖励未领取，请进游戏核实后再决定是否重跑。"));
+        assert!(warning_is_retryable("助手报告任务失败。请查看步骤日志，核对未完成的任务。"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("result.log");
+        fs::write(
+            &path,
+            "AccessDenied\n[x] 执行主命令\nno frame available",
+        )
+        .unwrap();
+        let record: StepRecord = serde_json::from_value(serde_json::json!({
+            "id":"test","name":"test","status":"failed","phase":"main",
+            "exit_code":1,"attempts":2,"duration_ms":1,"step_log_path":path
+        }))
+        .unwrap();
+        assert_eq!(classify(&record, dir.path()).0, "no_frame");
     }
 }

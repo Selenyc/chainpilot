@@ -202,6 +202,7 @@ struct State {
     companion: Option<WakeProgress>,
     config: Config,
     history: Vec<RunRecord>,
+    history_meta: Option<(u64, std::time::SystemTime)>,
     consumed: Option<NaiveDate>,
     pending_schedule: Option<NaiveDate>,
     active: Option<Active>,
@@ -276,6 +277,11 @@ fn upgrade_recent_results(history: &mut [RunRecord], root: &Path, steps: &[StepC
     }
 }
 
+fn file_meta(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 impl Engine {
     pub fn new(paths: Paths, emit: impl Fn(Event) + Send + Sync + 'static) -> Result<Arc<Self>> {
         let config = paths.load_config()?;
@@ -285,6 +291,7 @@ impl Engine {
         }
         let mut history: Vec<RunRecord> =
             load_json(&paths.config_dir.join("history.json"), |_| Ok(()))?;
+        let history_meta = file_meta(&paths.config_dir.join("history.json"));
         let today = crate::scheduler::beijing_now().date_naive();
         history::keep_history(&mut history, today);
         upgrade_recent_results(&mut history, &paths.log_dir, &config.steps);
@@ -301,6 +308,7 @@ impl Engine {
                 companion: None,
                 config,
                 history,
+                history_meta,
                 consumed,
                 pending_schedule: None,
                 active: None,
@@ -727,7 +735,7 @@ impl Engine {
     }
 
     pub fn access_request(&self, trigger: Trigger, id: Option<&str>) -> Result<Option<String>> {
-        if trigger != Trigger::Single && !self.needs_admin(trigger, id)? {
+        if !self.needs_admin(trigger, id)? {
             return Ok(None);
         }
         Self::manual_request(
@@ -790,6 +798,7 @@ impl Engine {
             history::keep_history(&mut records, scheduler::beijing_now().date_naive());
             upgrade_recent_results(&mut records, &self.paths.log_dir, &state.config.steps);
             state.history = records;
+            state.history_meta = file_meta(&dir.join("history.json"));
         });
         drop(state);
         (self.emit)(Event::Changed);
@@ -975,14 +984,17 @@ impl Engine {
                 cancel.store(true, Ordering::Release);
             }
             if last.as_ref() != Some(&current) {
-                if let Err(e) = write_json(&progress, &current) {
-                    cancel.store(true, Ordering::Release);
-                    while self.busy() {
-                        thread::sleep(Duration::from_millis(100));
+                let mut written = false;
+                for _ in 0..5 {
+                    if write_json(&progress, &current).is_ok() {
+                        written = true;
+                        break;
                     }
-                    return Err(e);
+                    thread::sleep(Duration::from_millis(30));
                 }
-                last = Some(current);
+                if written {
+                    last = Some(current);
+                }
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -994,16 +1006,21 @@ impl Engine {
     // Another instance writes the consumed date at launch and history before releasing run.lock.
     fn refresh_external(&self, state: &mut State) -> Result<bool> {
         let dir = &self.paths.config_dir;
+        let history_meta = file_meta(&dir.join("history.json"));
         let Ok(bytes) = fs::read(dir.join("schedule-state.json")) else {
             return Ok(false);
         };
         let slot: Option<NaiveDate> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        if slot == state.consumed && state.companion.is_none() {
+        if slot == state.consumed
+            && history_meta == state.history_meta
+            && state.companion.is_none()
+        {
             return Ok(false);
         }
         state.history = load_json(&dir.join("history.json"), |_| Ok(()))?;
         upgrade_recent_results(&mut state.history, &self.paths.log_dir, &state.config.steps);
         state.consumed = slot;
+        state.history_meta = history_meta;
         Ok(true)
     }
 
@@ -1364,6 +1381,9 @@ impl Engine {
                 crate::scheduler::beijing_now().date_naive(),
             );
             let written = write_json(&self.paths.config_dir.join("history.json"), &state.history);
+            if written.is_ok() {
+                state.history_meta = file_meta(&self.paths.config_dir.join("history.json"));
+            }
             // Reserve the countdown before releasing the active slot.
             let pending = if written.is_ok()
                 && !state.quitting
@@ -1618,7 +1638,7 @@ impl Engine {
                 if capture_failure && matches!(outcome.status, Status::Failed | Status::TimedOut) {
                     take_shot();
                 }
-                system_ops::cleanup(&step.cleanup_processes, |text| log("warning", text));
+                system_ops::cleanup(&step.cleanup_processes, cwd, |text| log("warning", text));
             }
             outcome
         };
@@ -1656,13 +1676,18 @@ impl Engine {
                         crate::setup::diagnostics::warning(&self.paths.log_dir, path)
                     {
                         log("warning", hint);
-                        result.status = Status::Warning;
+                        if crate::setup::diagnostics::warning_is_retryable(hint) {
+                            result.status = Status::Warning;
+                        }
                     }
                 }
                 if matches!(result.status, Status::Succeeded | Status::Aborted)
                     || attempt == step.retry_count
                 {
                     break;
+                }
+                if result.status == Status::Warning {
+                    system_ops::cleanup(&step.cleanup_processes, cwd, |text| log("warning", text));
                 }
                 log("warning", &format!("准备第 {} 次尝试", attempts + 1));
                 let deadline = Instant::now() + Duration::from_secs(step.retry_delay_secs.into());

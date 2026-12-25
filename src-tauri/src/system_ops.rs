@@ -849,7 +849,7 @@ fn token_user(process: HANDLE) -> Option<Vec<usize>> {
     Some(data)
 }
 
-pub fn cleanup(names: &[String], emit: impl Fn(&str)) {
+pub fn cleanup(names: &[String], working_dir: Option<&Path>, emit: impl Fn(&str)) {
     if names.is_empty() {
         return;
     }
@@ -945,7 +945,13 @@ pub fn cleanup(names: &[String], emit: impl Fn(&str)) {
                         } != 0
                     {
                         let image = PathBuf::from(OsString::from_wide(&image[..len as usize]));
-                        if image
+                        let image_allowed = if name.eq_ignore_ascii_case("Client-Win64-Shipping.exe") {
+                            working_dir.is_some_and(|dir| image.starts_with(dir))
+                        } else {
+                            true
+                        };
+                        if image_allowed
+                            && image
                             .file_name()
                             .and_then(|n| n.to_str())
                             .is_some_and(|n| n.eq_ignore_ascii_case(&name))
@@ -960,9 +966,15 @@ pub fn cleanup(names: &[String], emit: impl Fn(&str)) {
                                     let killed =
                                         unsafe { TerminateProcess(process.as_raw_handle(), 1) }
                                             != 0;
+                                    let exited = if killed {
+                                        (unsafe { WaitForSingleObject(process.as_raw_handle(), 5_000) })
+                                            == WAIT_OBJECT_0
+                                    } else {
+                                        false
+                                    };
                                     emit(&format!(
                                         "清理 {name}（PID {pid}）{}",
-                                        if killed { "成功" } else { "失败" }
+                                        if exited { "成功" } else { "失败" }
                                     ));
                                 }
                             }
