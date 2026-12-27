@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.2] — 2026-12-27
+
+- Fix the window close button (missing `core:window:allow-hide` capability) and prompt users to hide to the tray or quit, with an optional "don't ask again" choice that can be changed in Settings. Require a second confirmation before quitting while tasks are running or in the completion countdown.
+- Polish desktop design and naming, and go straight to Windows approval when manual elevation is needed.
+- Harden wake-progress persistence, UAC/process cleanup, retry diagnostics, and opt-in launch-failure recovery checks.
+- Make the Windows retry unit test independent of the console code page.
+
 ## [1.5.1] — 2026-12-19
 
 - Save switches and selections immediately in Settings. Text, numbers and times save after a short pause or when you leave the field.
@@ -54,4 +61,3 @@
 - Local daily or weekly scheduling, per-run log files, and an expandable history list.
 - Tray controls, optional sign-in startup, desktop alerts, JSON Webhooks, and cancellable completion actions.
 - Windows CI and draft releases with a SHA-256 checksum.
-
