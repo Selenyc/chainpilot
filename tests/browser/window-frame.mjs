@@ -50,7 +50,7 @@ test('desktop controls reach only window commands and leave page controls clear'
   await button(page, '最大化').click()
   await button(page, '还原').click()
   await button(page, '最小化').click()
-  await button(page, '关闭到托盘').click()
+  await button(page, '关闭').click()
   assert.deepEqual(await page.evaluate(() => window.actions), [
     'plugin:window|toggle_maximize', 'plugin:window|toggle_maximize', 'plugin:window|minimize', 'plugin:window|close',
   ])
@@ -81,7 +81,7 @@ test('window stays fixed above the sticky queue and over nested dialogs without 
   await button(page, '还原').click()
   assert.ok(await focused(keep))
   await page.keyboard.press('Tab')
-  assert.ok(await focused(button(page.getByRole('dialog', {name: '放弃未保存的修改？'}), '关闭')))
+  assert.ok(await focused(button(page.getByRole('dialog', {name: '放弃未保存的修改？'}).locator('.dialog-head'), '关闭')))
   await page.keyboard.press('Escape')
   assert.equal(await name.inputValue(), '保留输入')
   await checkFrame(page)

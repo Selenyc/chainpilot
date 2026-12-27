@@ -3,7 +3,7 @@ import type { ReactNode, Ref } from 'react'
 import { elevationLabel, elevationRisk, wakeDetails, wakeLevel } from './guide-model.ts'
 import { call } from './api.ts'
 import { actionLabel, parseHeaders } from './model.ts'
-import type { Action, Config, EnvironmentStatus, Theme, WakeTaskStatus } from './model.ts'
+import type { Action, CloseAction, Config, EnvironmentStatus, Theme, WakeTaskStatus } from './model.ts'
 import { createSettingsSaver, settingsDraft } from './settings-model.ts'
 import type { SaveStatus, SettingsConfig } from './settings-model.ts'
 import { dateTime, Dialog, errorText, Field, Icon, Switch, week } from './ui.tsx'
@@ -57,12 +57,13 @@ function wakeLabel(wake: WakeTaskStatus | null) {
   return !wake ? '未知' : !wake.exists ? '未注册' : wake.requires_update ? '需要更新' : !wake.enabled ? '已停用' : wake.wake_to_run ? '唤醒已开启' : '未开启唤醒'
 }
 
-export function Settings({ ref, section, config, save, pending, flash, theme, changeTheme, materialSummary, openMaterial }: {
+export function Settings({ ref, section, config, save, pending, flash, theme, changeTheme, closeAction, changeCloseAction, materialSummary, openMaterial }: {
   ref: Ref<SettingsHandle>
   section?: string
   config: Config; save: (settings: SettingsConfig) => Promise<void>; pending: boolean
   flash: (message: string, kind?: 'error' | 'ok') => void
   theme: Theme; changeTheme: (theme: Theme) => void
+  closeAction: CloseAction; changeCloseAction: (next: CloseAction) => void
   materialSummary: string; openMaterial: () => void
 }) {
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(() => section ? sectionForTarget(section) : 'appearance')
@@ -331,6 +332,13 @@ export function Settings({ ref, section, config, save, pending, flash, theme, ch
             <header className="settings-category-head"><p>应用行为</p><h2>启动与收尾</h2><span>控制 ChainPilot 何时启动，以及整条任务链结束后的动作。</span></header>
             <SettingsCard title="启动与收尾动作" icon="bolt">
           <ToggleRow label="开机自启" hint="登录 Windows 后启动到托盘。" value={draft.autostart} change={autostart => update({ autostart })} />
+          <Field label="点击关闭按钮时" hint="若勾选了“下次不再询问”，可在这里随时改回。">
+            <select value={closeAction} disabled={pending} onChange={event => changeCloseAction(event.target.value as CloseAction)}>
+              <option value="ask">每次询问</option>
+              <option value="tray">缩小到托盘</option>
+              <option value="quit">退出程序</option>
+            </select>
+          </Field>
           <Field label="整链成功后"><select value={draft.post_action.action}
             onChange={event => update({ post_action: { ...draft.post_action, action: event.target.value as Action } })}>
             {Object.entries(actionLabel).map(([id, label]) => <option key={id} value={id}>{label}</option>)}

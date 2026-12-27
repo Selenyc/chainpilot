@@ -57,7 +57,8 @@ test('live preview, keyboard cancel and close button all restore the previous ba
     await opener.click()
     await material(page, '纯色').check()
     await applied(page, 'solid')
-    await button(page.getByRole('dialog'), name).click()
+    const scope = name === '关闭' ? page.getByRole('dialog').locator('.dialog-head') : page.getByRole('dialog')
+    await button(scope, name).click()
     await applied(page, 'mica')
   }
   assert.deepEqual(await page.evaluate(() => window.writes), [])

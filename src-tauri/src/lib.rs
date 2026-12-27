@@ -40,6 +40,31 @@ fn visible_error(app: &AppHandle, message: String) {
     let _ = app.emit("chainpilot:error", message);
 }
 
+fn request_quit(app: &AppHandle) {
+    let engine = app.state::<Arc<Engine>>().inner().clone();
+    engine.begin_quit();
+    let app = app.clone();
+    thread::spawn(move || {
+        while engine.busy() {
+            thread::sleep(Duration::from_millis(100));
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = handle.get_webview_window("main") {
+                if let Ok(hwnd) = window.hwnd() {
+                    system_ops::remove_alert(hwnd.0 as usize);
+                }
+            }
+            handle.exit(0);
+        });
+    });
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    request_quit(&app);
+}
+
 fn send_desktop(app: &AppHandle, message: &str, generation: &Arc<AtomicU64>) -> Result<()> {
     let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
     let hwnd = window.hwnd().map_err(|err| err.to_string())?.0 as usize;
@@ -576,25 +601,7 @@ pub fn run() {
                             engine.cancel_post();
                         }
                         "show" => show(app),
-                        "quit" => {
-                            engine.begin_quit();
-                            let app = app.clone();
-                            let engine = engine.inner().clone();
-                            thread::spawn(move || {
-                                while engine.busy() {
-                                    thread::sleep(Duration::from_millis(100));
-                                }
-                                let handle = app.clone();
-                                let _ = app.run_on_main_thread(move || {
-                                    if let Some(window) = handle.get_webview_window("main") {
-                                        if let Ok(hwnd) = window.hwnd() {
-                                            system_ops::remove_alert(hwnd.0 as usize);
-                                        }
-                                    }
-                                    handle.exit(0);
-                                });
-                            });
-                        }
+                        "quit" => request_quit(app),
                         _ => (),
                     }
                 })
@@ -662,6 +669,7 @@ pub fn run() {
             dashboard_health,
             get_state,
             save_config,
+            quit_app,
             set_window_theme,
             window_material::set_window_material,
             read_step_avatar,

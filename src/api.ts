@@ -20,6 +20,7 @@ interface Commands {
   open_setup_location: [{ id: string; website: boolean }, void]
   get_state: [undefined, Snapshot]
   save_config: [{ config: Config }, void]
+  quit_app: [undefined, void]
   set_window_theme: [{ theme: Theme }, void]
   set_window_material: [{ material: WindowMaterial }, string | null]
   read_step_avatar: [{ path: string }, string]

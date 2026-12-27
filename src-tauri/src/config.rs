@@ -192,12 +192,25 @@ pub enum WindowMaterial {
     Solid,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloseAction {
+    #[default]
+    Ask,
+    Tray,
+    Quit,
+    // An unknown behavior from another build must not invalidate the task list.
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub theme: String,
     pub material: WindowMaterial,
     pub transparency: u8,
+    pub close_action: CloseAction,
 }
 
 impl Default for UiConfig {
@@ -206,6 +219,7 @@ impl Default for UiConfig {
             theme: "system".into(),
             material: WindowMaterial::Mica,
             transparency: 20,
+            close_action: CloseAction::Ask,
         }
     }
 }
@@ -399,6 +413,7 @@ mod tests {
         assert_eq!(config.ui.theme, "system");
         assert_eq!(config.ui.material, WindowMaterial::Mica);
         assert_eq!(config.ui.transparency, 20);
+        assert_eq!(config.ui.close_action, CloseAction::Ask);
         let env = &config.environment;
         assert!(
             !env.mute_during_run
@@ -441,6 +456,27 @@ mod tests {
             config.steps[0].accent_color,
             roundtrip.steps[0].accent_color
         );
+    }
+
+    #[test]
+    fn close_action_roundtrips_and_tolerates_unknown_values() {
+        for (value, expected) in [
+            ("ask", CloseAction::Ask),
+            ("tray", CloseAction::Tray),
+            ("quit", CloseAction::Quit),
+        ] {
+            let parsed: CloseAction = serde_json::from_value(serde_json::json!(value)).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_value(parsed).unwrap(), serde_json::json!(value));
+        }
+        let unknown: CloseAction =
+            serde_json::from_value(serde_json::json!("minimize")).unwrap();
+        assert_eq!(unknown, CloseAction::Unknown);
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "ui": { "close_action": "tray" }
+        }))
+        .unwrap();
+        assert_eq!(config.ui.close_action, CloseAction::Tray);
     }
 
     #[test]

@@ -10,14 +10,14 @@ import type { Run } from './dashboard.tsx'
 import { EvidenceDrawer, History } from './history.tsx'
 import { Logs } from './logs.tsx'
 import { actionLabel, beijingDateKey, mergeLogs, summarizeToday } from './model.ts'
-import type { Config, LogLine, MatrixCell, Snapshot, Theme } from './model.ts'
+import type { CloseAction, Config, LogLine, MatrixCell, Snapshot, Theme } from './model.ts'
 import { batchKey, batchRows } from './queue.ts'
 import { Pipeline } from './pipeline.tsx'
 import type { StepEditorHandle } from './pipeline.tsx'
 import { Guide } from './guide.tsx'
 import { Settings } from './settings.tsx'
 import type { SettingsHandle } from './settings.tsx'
-import { Empty, errorText, Icon, IconButton } from './ui.tsx'
+import { Dialog, Empty, errorText, Icon, IconButton } from './ui.tsx'
 import appIcon from './brand.svg?inline'
 import { version } from '../package.json'
 import './style.css'
@@ -60,6 +60,14 @@ const themes = [
   { value: 'dark', label: '深色主题', icon: 'moon' },
   { value: 'system', label: '跟随系统', icon: 'monitor' },
 ] as const
+
+type ClosePrompt = {
+  stage: 'ask' | 'confirm-quit'
+  active: boolean
+  busyLabel: string
+  remember: boolean
+  ready: boolean
+}
 
 function applyTheme(theme: Theme) {
   const system = window.matchMedia('(prefers-color-scheme: dark)')
@@ -106,6 +114,8 @@ function App() {
   const [message, setMessage] = useState<{ text: string; kind: 'error' | 'ok' } | null>(null)
   const [now, setNow] = useState(Date.now)
   const [themeOverride, setThemeOverride] = useState<Theme | null>(null)
+  const [closePrompt, setClosePrompt] = useState<ClosePrompt | null>(null)
+  const [closeBusy, setCloseBusy] = useState(false)
   const latestState = useRef<Snapshot | null>(null)
   const clearThrough = useRef(0)
   const runtime = useRef<ReturnType<typeof connect> | null>(null)
@@ -113,6 +123,13 @@ function App() {
   const requestBusy = useRef<{ done: Promise<void>; autosave: boolean } | null>(null)
   const theme = themeOverride ?? state?.config.ui.theme ?? 'system'
   const themeLoaded = state !== null
+  const countdown = state?.countdown
+  const active = Boolean(state?.running || state?.countdown)
+  const savedCloseAction = state?.config.ui.close_action
+  const closeAction: CloseAction = savedCloseAction === 'tray' || savedCloseAction === 'quit' ? savedCloseAction : 'ask'
+  const busyLabel = countdown ? '收尾倒计时' : '任务运行'
+  const closeRef = useRef({ ready: false, closeAction, active, busyLabel })
+  closeRef.current = { ready: state !== null, closeAction, active, busyLabel }
   useEffect(() => applyTheme(theme), [theme])
   const [materialDraft, setMaterialDraft] = useState<MaterialSettings | null>(null)
   const savedMaterial = materialSettings(state?.config.ui)
@@ -123,6 +140,16 @@ function App() {
 
   const flash = useCallback((text: string, kind: 'error' | 'ok' = 'ok') => setMessage({ text, kind }), [])
   const report = useCallback((error: unknown) => flash(errorText(error), 'error'), [flash])
+  const hideToTray = useCallback(() => {
+    const hide = () => { void getCurrentWindow().hide().catch(report) }
+    if (settings.current) settings.current.leave(hide)
+    else hide()
+  }, [report])
+  const quitApp = useCallback(() => {
+    const quit = () => { void call('quit_app').catch(report) }
+    if (settings.current) settings.current.leave(quit)
+    else quit()
+  }, [report])
   useEffect(() => {
     if (!themeLoaded) return
     let active = true
@@ -174,16 +201,24 @@ function App() {
     let stop: (() => void) | undefined
     void listen('chainpilot:close-requested', () => {
       if (!active) return
-      if (settings.current) {
-        settings.current.leave(() => { void getCurrentWindow().hide() })
+      const current = closeRef.current
+      if (!current.ready) {
+        setClosePrompt({ stage: 'ask', active: false, busyLabel: current.busyLabel, remember: false, ready: false })
+      } else if (current.closeAction === 'tray') {
+        hideToTray()
+      } else if (current.closeAction === 'quit') {
+        if (current.active) {
+          setClosePrompt({ stage: 'confirm-quit', active: true, busyLabel: current.busyLabel, remember: false, ready: true })
+        } else {
+          quitApp()
+        }
       } else {
-        void getCurrentWindow().hide()
+        setClosePrompt({ stage: 'ask', active: current.active, busyLabel: current.busyLabel, remember: false, ready: true })
       }
     }).then(unlisten => { if (active) stop = unlisten; else unlisten() })
     return () => { active = false; stop?.() }
-  }, [])
+  }, [hideToTray, quitApp])
 
-  const active = Boolean(state?.running || state?.countdown)
   const pending = requestPending || (manualWorker && !active)
   useEffect(() => {
     const tick = () => setNow(Date.now())
@@ -235,11 +270,56 @@ function App() {
     }, confirmation === null)
   }
 
+  async function chooseClose(action: 'tray' | 'quit') {
+    const prompt = closePrompt
+    if (!prompt || closeBusy) return
+    const current = closeRef.current
+    if (action === 'quit' && current.active) {
+      setClosePrompt({ ...prompt, stage: 'confirm-quit', active: true, busyLabel: current.busyLabel })
+      return
+    }
+    setCloseBusy(true)
+    try {
+      if (prompt.remember && prompt.ready) {
+        await save(config => ({ ...config, ui: { ...config.ui, close_action: action } }), null)
+      }
+      setClosePrompt(null)
+      if (action === 'tray') hideToTray()
+      else quitApp()
+    } catch (error) {
+      report(error)
+    } finally {
+      setCloseBusy(false)
+    }
+  }
+
+  async function confirmQuit() {
+    const prompt = closePrompt
+    if (!prompt || closeBusy) return
+    setCloseBusy(true)
+    try {
+      if (prompt.remember && prompt.ready) {
+        await save(config => ({ ...config, ui: { ...config.ui, close_action: 'quit' } }), null)
+      }
+      setClosePrompt(null)
+      quitApp()
+    } catch (error) {
+      report(error)
+    } finally {
+      setCloseBusy(false)
+    }
+  }
+
   function changeTheme(next: Theme) {
     if (next === theme || themeOverride || pending) return
     setThemeOverride(next)
     void save(config => ({ ...config, ui: { ...config.ui, theme: next } }), '主题已保存')
       .catch(report).finally(() => setThemeOverride(null))
+  }
+
+  function changeCloseAction(next: CloseAction) {
+    if (next === closeAction) return
+    void save(config => ({ ...config, ui: { ...config.ui, close_action: next } }), '关闭按钮行为已保存').catch(report)
   }
 
   function changeSteps(change: (steps: Config['steps']) => Config['steps']) {
@@ -291,7 +371,6 @@ function App() {
 
   const inspect = (cell: MatrixCell, name: string) => setEvidence({ cell, name })
   const today = beijingDateKey(new Date(now))
-  const countdown = state?.countdown
   const activeLabel = connection.read ? '正在重连' : countdown ? '收尾倒计时' : state?.stopping ? '正在中止' : state?.running ? '运行中' : state ? '空闲' : '正在连接'
   const retry = <button onClick={() => runtime.current?.retry()}><Icon name="refresh" size={16}/>重新连接</button>
 
@@ -379,6 +458,7 @@ function App() {
         ← 返回新手指引</button>}
       {state && page === 'settings' && <Settings ref={settings} section={settingsTarget.section} config={state.config} pending={pending} flash={flash}
         save={values => save(config => ({ ...config, ...values }), null)} theme={theme} changeTheme={changeTheme}
+        closeAction={closeAction} changeCloseAction={changeCloseAction}
         materialSummary={materialSummary} openMaterial={openMaterial} />}
     </main></div>
     {message && <div className={`toast ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'}>
@@ -394,6 +474,41 @@ function App() {
         }
         setMaterialDraft(null)
       }}/>}
+    {closePrompt && <Dialog
+      title={closePrompt.stage === 'confirm-quit' ? '确认退出 ChainPilot' : '关闭 ChainPilot'}
+      close={() => { if (!closeBusy) setClosePrompt(null) }}>
+      {closePrompt.stage === 'confirm-quit'
+        ? <div className="dialog-content">
+          <p className="close-prompt-warning" role="alert">
+            <Icon name="warning" size={18}/>
+            <span>当前{closePrompt.busyLabel === '收尾倒计时' ? '处于收尾倒计时' : '有任务正在运行'}，确定要退出程序吗？退出程序会先停止当前任务或倒计时，等待收尾完成后退出。</span>
+          </p>
+          <div className="dialog-actions close-dialog-actions">
+            <button type="button" disabled={closeBusy} onClick={() => void chooseClose('tray')}>缩小到托盘</button>
+            <button type="button" className="primary" data-initial-focus disabled={closeBusy}
+              onClick={() => setClosePrompt(null)}>继续运行</button>
+            <button type="button" className="danger" disabled={closeBusy} onClick={() => void confirmQuit()}>确认退出程序</button>
+          </div>
+        </div>
+        : <div className="dialog-content">
+          <p>关闭窗口时你希望做什么？</p>
+          {closePrompt.active && <p className="close-prompt-warning" role="alert">
+            <Icon name="warning" size={18}/>
+            <span>当前{closePrompt.busyLabel === '收尾倒计时' ? '处于收尾倒计时' : '有任务正在运行'}。退出程序将等待当前任务收尾完成后退出。</span>
+          </p>}
+          {closePrompt.ready && <label className="close-prompt-remember">
+            <input type="checkbox" checked={closePrompt.remember}
+              onChange={event => setClosePrompt(current => current ? { ...current, remember: event.target.checked } : current)} />
+            <span>下次不再询问</span>
+          </label>}
+          <div className="dialog-actions close-dialog-actions">
+            <button type="button" disabled={closeBusy} onClick={() => setClosePrompt(null)}>取消</button>
+            <button type="button" disabled={closeBusy} onClick={() => void chooseClose('quit')}>退出程序</button>
+            <button type="button" className="primary" data-initial-focus disabled={closeBusy}
+              onClick={() => void chooseClose('tray')}>缩小到托盘</button>
+          </div>
+        </div>}
+    </Dialog>}
   </div>
     {desktop && <WindowFrame target={frameTarget} report={report}/>}
   </FrameTarget.Provider>

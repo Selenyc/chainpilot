@@ -633,6 +633,21 @@ dialog:focus-visible > .dialog-surface > .dialog-head { background: var(--accent
 dialog:focus-visible > .dialog-surface > .dialog-head .dialog-scroll-hint { display: block; }
 .dialog-content { padding: 15px; display: grid; gap: 13px; }
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 7px; }
+.close-dialog-actions { flex-wrap: wrap; }
+.close-prompt-warning {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 9px 11px; border: 1px solid color-mix(in srgb, var(--late) 30%, transparent);
+  border-radius: 8px; background: var(--late-fill); color: var(--late);
+  font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.close-prompt-warning svg { margin-top: 2px; }
+.close-prompt-remember {
+  display: flex; align-items: center; gap: 8px; min-height: 30px;
+  color: var(--ink); font-size: 13px; cursor: pointer;
+}
+.close-prompt-remember input[type="checkbox"] {
+  width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; flex: 0 0 auto;
+}
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 .form-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .field { display: grid; gap: 5px; align-content: start; min-width: 0; font-size: 13px; }
@@ -790,3 +805,8 @@ code, pre, .code-field { font-family: var(--mono); }
 .guide-path { background: var(--surface); color: var(--muted); font-family: var(--mono); font-size: 13px; }
 .simple-guide .choice { display: block; max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .simple-guide .guide-row button, .environment-status > header button { flex-shrink: 0; }
+@media (forced-colors: active) {
+  .close-prompt-warning { border-color: CanvasText; }
+  .close-prompt-warning svg { color: CanvasText; }
+  .close-prompt-remember input[type="checkbox"] { accent-color: auto; }
+}

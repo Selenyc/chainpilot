@@ -54,7 +54,7 @@ export function WindowFrame({ target, report }: {
     <div className="window-frame" role="group" aria-label="窗口控制" data-tauri-drag-region="">
       {button('最小化', 'M1 6.5h10', () => appWindow.minimize())}
       {button(sizeLabel, maximized ? 'M3.5 3.5v-2h7v7h-2 M1.5 3.5h7v7h-7z' : 'M1.5 1.5h9v9h-9z', () => appWindow.toggleMaximize())}
-      {button('关闭到托盘', 'm1 1 10 10M11 1 1 11', () => appWindow.close(), true)}
+      {button('关闭', 'm1 1 10 10M11 1 1 11', () => appWindow.close(), true)}
     </div>,
     target ?? document.body,
   )
